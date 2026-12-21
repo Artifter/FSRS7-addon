@@ -1,0 +1,7 @@
+#!/bin/sh
+# Package the add-on as fsrs7_sync.ankiaddon
+set -e
+cd "$(dirname "$0")"
+rm -f fsrs7_sync.ankiaddon
+zip -q fsrs7_sync.ankiaddon __init__.py fsrs7.py history.py optimizer.py fsrs7_core.js fsrs7_glue.js manifest.json README.md
+echo "built fsrs7_sync.ankiaddon"
