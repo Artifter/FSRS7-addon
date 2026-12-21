@@ -84,7 +84,8 @@ var FSRS7 = (function () {
     for (var i = 0; i < 60; i++) {
       var m = (lo + hi) / 2, k = Math.exp(m);
       var st = { s: clamp(k, S_MIN, S_MAX), f: clamp(0.8 * k, S_MIN, S_MAX), d: base.d };
-      if (interval(w, st, 0.9) < s90) lo = m; else hi = m;
+      // recall already below 90% at s90 means the state's 90% interval is shorter
+      if (retrievability(w, s90, st) < 0.9) lo = m; else hi = m;
     }
     var kk = Math.exp((lo + hi) / 2);
     return { s: clamp(kk, S_MIN, S_MAX), f: clamp(0.8 * kk, S_MIN, S_MAX), d: base.d };

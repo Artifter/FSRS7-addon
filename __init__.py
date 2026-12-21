@@ -8,20 +8,20 @@ written, and "Remove FSRS-7 from collection" for taking it all out again.
 Copyright (C) 2026 Artifter. License: GNU AGPL, version 3 or later (see LICENSE).
 """
 import hashlib
-import json
+import os
 import time
 
 from aqt import gui_hooks, mw
 from aqt.operations import CollectionOp, QueryOp
 from aqt.qt import (
     QTimer,
-    QAction, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QMenu,
-    QPlainTextEdit, QVBoxLayout,
+    QAction, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QMenu, QVBoxLayout,
 )
 from aqt.utils import askUser, showInfo, showWarning, tooltip
 
 from . import collection_ops as ops
-from . import fsrs7, helper_compat, optimizer
+from . import helper_compat, log_snapshot, optimizer
+from .settings_dialog import SettingsDialog
 
 ADDON_MODULE = __name__
 
@@ -34,56 +34,48 @@ def get_config():
     return ops.get_config(mw.col)
 
 
+def blocked_by_newer_version():
+    """Changing settings here would replace the newer script of another computer."""
+    if not ops.newer_elsewhere(mw.col):
+        return False
+    showWarning(NEWER_ELSEWHERE)
+    return True
+
+
+NEWER_ELSEWHERE = (
+    "Another computer set up this collection with a newer version of FSRS-7 Sync. Please update the "
+    "add-on on this computer too.\n\nUntil then your cards are still scheduled with FSRS-7, but this "
+    "computer can't change its settings, optimize, or repair card data. Pause and Remove still work.")
+
+
 # ---------------------------------------------------------------- settings
 
-class SettingsDialog(QDialog):
-    def __init__(self, parent, cfg):
-        super().__init__(parent)
-        self.setWindowTitle("FSRS-7 Sync settings")
-        self.resize(680, 560)
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(
-            "Stored in your collection and synced to every device.\n"
-            "params: 34 FSRS-7 parameters (Tools › FSRS-7 Sync › Optimize).  retention: desired retention.\n"
-            "fsrsLearningSteps: FSRS-7 sets learning/relearning delays and graduation.\n"
-            'decks: per-deck overrides, e.g. {"deck": "Japanese", "retention": 0.85}.'
-        ))
-        shown = {k: v for k, v in cfg.items() if k not in ("schemaVersion", "memoryRepairNeeded")}
-        self.edit = QPlainTextEdit(json.dumps(shown, indent=2))
-        lay.addWidget(self.edit)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    def value(self):
-        return json.loads(self.edit.toPlainText())
-
-
 def on_settings():
-    current = get_config()
-    d = SettingsDialog(mw, current)
-    if not d.exec():
+    if blocked_by_newer_version():
         return
-    try:
-        value = d.value()
-        if not isinstance(value, dict):
-            raise ValueError("the settings must be one JSON object, { ... }")
-        cfg = dict(current)
-        cfg.update(value)
-    except ValueError as e:
-        showWarning(f"Invalid settings: {e}")
+    names = [d.name for d in mw.col.decks.all_names_and_ids(include_filtered=False)]
+    d = SettingsDialog(mw, get_config(), names)
+    if d.exec():
+        apply_settings(d.value())
+
+
+def _all_params(cfg):
+    return [cfg["params"], {r["deck"]: r["params"] for r in cfg["decks"] if "params" in r}]
+
+
+def apply_settings(cfg):
+    before = get_config()
+    ops.save_settings(mw.col, cfg)
+    if not cfg["enabled"]:
+        tooltip("FSRS-7 is off. Sync to turn it off on your other devices." if before["enabled"]
+                else "FSRS-7 settings saved.")
         return
-    err = ops.validate(cfg)
-    if err:
-        showWarning(err)
-        return
-    if cfg.get("enabled"):
-        ops.install(mw.col, cfg)
-        warn_other_scheduler()
-    else:
-        mw.col.set_config(ops.CONFIG_KEY, cfg)
+    warn_other_scheduler()
     tooltip("FSRS-7 settings saved. Sync to send them to your other devices.")
+    if before["enabled"] and _all_params(before) != _all_params(cfg):
+        recompute_all_states()
+    else:
+        run_upkeep(thorough=True)  # newly covered decks, answers given while it was off
 
 
 # ---------------------------------------------------------------- optimizer
@@ -93,6 +85,8 @@ def _ids(ids):
 
 
 def on_optimize():
+    if blocked_by_newer_version():
+        return
     cfg = get_config()
     targets = ["All decks (global parameters)"] + [r["deck"] for r in cfg.get("decks", [])]
     target, ok = QInputDialog.getItem(mw, "FSRS-7 optimizer", "Optimize parameters for:", targets, 0, False)
@@ -151,10 +145,7 @@ def on_optimize():
             for r in cfg2["decks"]:
                 if r["deck"] == target:
                     r["params"] = w
-        if cfg2.get("enabled"):
-            ops.install(mw.col, cfg2)
-        else:
-            mw.col.set_config(ops.CONFIG_KEY, cfg2)
+        ops.save_settings(mw.col, cfg2)
         if askUser(f"New FSRS-7 parameters saved for {target} (log loss {before:.4f} → {after:.4f}, "
                    f"{n} reviews).\n\nRecompute every card's FSRS-7 state with them now? This "
                    "never overrides answers given on devices that haven't synced yet."):
@@ -193,12 +184,16 @@ class RebuildDialog(QDialog):
 
 
 def run_rebuild(ask=True, reschedule=False):
+    if blocked_by_newer_version():
+        return
     if ask:
         d = RebuildDialog(mw)
         if not d.exec():
             return
         reschedule = d.resched.isChecked()
     cfg = get_config()
+    if cfg["enabled"] and not ops.installed_in_collection(mw.col):
+        ops.save_settings(mw.col, cfg)  # first use: switch the scheduler on as well
 
     def done(out):
         msg = f"FSRS-7 states rebuilt for {out.count} cards."
@@ -224,13 +219,8 @@ def recompute_all_states():
 # ---------------------------------------------------------------- pause / remove
 
 def on_resume():
-    cfg = get_config()
-    cfg["enabled"] = True
-    ops.install(mw.col, cfg)
-    tooltip("FSRS-7 scheduling enabled.")
-    warn_other_scheduler()
-    # cards answered while it was paused get their FSRS-7 state from the review log
-    run_upkeep(thorough=True)
+    if not blocked_by_newer_version():
+        apply_settings(dict(get_config(), enabled=True))
 
 
 def on_pause():
@@ -398,99 +388,108 @@ def on_browser_row(item_id, is_note, row, columns):
         row.cells[i].text = values[columns[i]]
 
 
-# ---------------------------------------------------------------- startup
-
 # ---------------------------------------------------------------- automatic upkeep
 
-BASELINE_KEY = "fsrs7SyncRevlogBaseline"  # kept in this computer's profile, not synced
-_upkeep = {"running": False, "edited_before_sync": False, "unrecoverable": set()}
+_upkeep = {}
 
 
-def _baseline():
-    b = (mw.pm.profile or {}).get(BASELINE_KEY) if mw.pm else None
-    return tuple(b) if b else None
+def reset_upkeep():
+    """Forget what belongs to the profile that was open before."""
+    _upkeep.clear()
+    _upkeep.update(running=False, again=None, skip=set(), decks=None, snapshot=None, last_quick=0)
 
 
-def _set_baseline(fp):
-    if mw.pm and mw.pm.profile is not None:
-        mw.pm.profile[BASELINE_KEY] = list(fp)
+reset_upkeep()
 
 
-def run_upkeep(after_sync=False, thorough=False):
+def _snapshot_path():
+    """What the review log looked like last time, kept on this computer only."""
+    name = hashlib.sha1((mw.pm.name or "").encode("utf-8")).hexdigest()[:12]
+    return os.path.join(mw.addonManager.addonsFolder(addon_id()), "user_files", f"history_{name}.bin")
+
+
+def run_upkeep(thorough=False):
     """Keep FSRS-7 states in step with the review history:
-    - cards whose FSRS-7 state was wiped (e.g. FSRS Helper's "Clear custom
-      data") get it back from their review history;
-    - thorough (at startup, after sync): also cards answered where the
-      scheduling script didn't run (a client without custom scheduling, or
-      while FSRS-7 was paused);
-    - if the existing review history was edited (e.g. FSRS Helper's "Remedy
-      Hard misuse"), every state is recomputed.
+    - cards without a state (e.g. after FSRS Helper's "Clear custom data") get
+      one from their review history;
+    - thorough (at startup, after a sync or a change of settings): so do cards
+      answered where the scheduling script didn't run;
+    - cards whose existing history was edited (e.g. by FSRS Helper's "Remedy
+      Hard misuse") are recomputed, only those.
     Looking runs in the background; only our customData keys are written,
     conflict-safe (see ops.save_derived)."""
     col = mw.col
-    if col is None or _upkeep["running"]:
+    if col is None:
+        return
+    if _upkeep["running"]:
+        _upkeep["again"] = thorough or bool(_upkeep["again"])
         return
     cfg = get_config()
-    if not cfg.get("enabled") or not ops.installed_in_collection(col):
+    if not cfg.get("enabled") or not ops.installed_in_collection(col) or ops.newer_elsewhere(col):
         return
-    baseline = _baseline()
-    edited_before_sync = _upkeep["edited_before_sync"]
-    _upkeep["edited_before_sync"] = False
-    unrecoverable = set(_upkeep["unrecoverable"])
-    thorough = thorough or after_sync
+    decks = [cfg["onlyListedDecks"], sorted(r["deck"] for r in cfg["decks"])]
+    if decks != _upkeep["decks"]:  # other decks are covered now, maybe changed on another computer
+        _upkeep.update(decks=decks, skip=set())
+        thorough = True
+    path, skip, last = _snapshot_path(), set(_upkeep["skip"]), _upkeep["snapshot"]
+
+    def remember(new, old):
+        if old is None or (new.upto, new.total, new.ignore) != (old.upto, old.total, old.ignore):
+            try:
+                new.save(path)
+            except OSError as e:
+                print("FSRS-7 Sync: couldn't save", path, e)
+        return new
 
     def detect(col):
-        # synced reviews can carry older ids, so after a sync only what was
-        # seen before it counts as an edit
-        edited = edited_before_sync if after_sync else ops.history_was_edited(col, baseline)
-        if edited:
-            cids = set(ops.all_state_cids(col))
-        else:
-            cids = set(ops.missing_state_cids(col))
-            if thorough:
-                cids |= set(ops.stale_state_cids(col))
-            cids -= unrecoverable
-        return edited, sorted(cids), ops.revlog_fingerprint(col)
+        old = last or log_snapshot.Snapshot.load(path)
+        cids, edited, new = ops.cards_to_repair(col, old, thorough, skip)
+        return cids, edited, new if cids else remember(new, old), old
 
-    def write(col, cids):
-        out = ops.restore_states(col, cfg, cids)
-        out.left = (set(ops.missing_state_cids(col)) | set(ops.stale_state_cids(col))) & set(cids)
-        out.fingerprint = ops.revlog_fingerprint(col)
-        return out
+    def finished(snapshot=None):
+        _upkeep["running"] = False
+        if snapshot is not None:
+            _upkeep["snapshot"] = snapshot
+        again, _upkeep["again"] = _upkeep["again"], None
+        if again is not None:
+            run_upkeep(again)
 
     def failed(err):
-        _upkeep["running"] = False
         print("FSRS-7 Sync upkeep failed:", err)
+        finished()
 
     def detected(res):
-        edited, cids, fingerprint = res
+        cids, edited, new, old = res
         if not cids:
-            _upkeep["running"] = False
-            _set_baseline(fingerprint)
+            finished(new)
             return
 
+        def write(col):
+            out = ops.restore_states(col, cfg, cids)
+            out.left = (set(ops.missing_state_cids(col)) | set(ops.stale_state_cids(col))) & set(cids)
+            remember(new, old)
+            return out
+
         def done(out):
-            _upkeep["running"] = False
-            _upkeep["unrecoverable"].update(out.left)
-            _set_baseline(out.fingerprint)
+            _upkeep["skip"].update(out.left)
             if out.count:
                 tooltip(f"FSRS-7: {'review history changed, ' if edited else ''}"
-                        f"updated the FSRS-7 state of {out.count} cards.")
+                        f"updated the FSRS-7 state of {out.count} card{'s' if out.count > 1 else ''}.")
+            finished(new)
 
-        CollectionOp(mw, lambda col: write(col, cids)).success(done).failure(failed).run_in_background()
+        CollectionOp(mw, write).success(done).failure(failed).run_in_background()
 
     _upkeep["running"] = True
     QueryOp(parent=mw, op=detect, success=detected).failure(failed).run_in_background()
 
 
-def on_sync_will_start():
-    col = mw.col
-    if col is not None:
-        _upkeep["edited_before_sync"] = ops.history_was_edited(col, _baseline())
+def after_sync():
+    follow_deck_names()
+    run_upkeep(thorough=True)
 
 
 def on_sync_did_finish():
-    QTimer.singleShot(500, lambda: run_upkeep(after_sync=True))
+    QTimer.singleShot(500, after_sync)
 
 
 QUICK_CHECK_EVERY_SECS = 60
@@ -498,9 +497,61 @@ QUICK_CHECK_EVERY_SECS = 60
 
 def on_state_change(new_state, old_state):
     if new_state in ("deckBrowser", "overview") and \
-            time.time() - _upkeep.get("last_quick", 0) >= QUICK_CHECK_EVERY_SECS:
+            time.time() - _upkeep["last_quick"] >= QUICK_CHECK_EVERY_SECS:
         _upkeep["last_quick"] = time.time()
         QTimer.singleShot(300, run_upkeep)
+
+
+def follow_deck_names():
+    """Deck rules keep working after their deck is renamed or moved. Becomes part
+    of the rename's own undo step."""
+    col = mw.col
+    if col is None or col.db is None:
+        return
+    cfg = get_config()
+    if not cfg["decks"] or not ops.link_decks(col, cfg) or ops.newer_elsewhere(col):
+        return
+    status = col.undo_status()
+    ops.save_settings(col, cfg, undoable=bool(status.undo))
+    if status.undo:
+        col.merge_undo_entries(status.last_step)
+
+
+def on_operation(changes, handler):
+    if changes.deck:
+        follow_deck_names()
+
+
+# ---------------------------------------------------------------- did FSRS-7 schedule it?
+
+_answers = {"shown": 0, "off": "", "failed": 0, "status": "No card answered yet"}
+
+
+def on_question(card):
+    _answers["shown"] = time.time()
+    _answers["off"] = ops.why_not_fsrs7(mw.col, card)
+
+
+def on_answered(reviewer, card, ease):
+    """Say so when FSRS-7 should have scheduled an answer but didn't."""
+    if _answers["off"]:
+        _answers["status"] = f"Last answer: Anki ({_answers['off']})"
+        return
+    problem = ops.why_not_scheduled(card, _answers["shown"])
+    if not problem:
+        _answers["status"] = f"Last answer: FSRS-7 ✓ ({time.strftime('%H:%M')})"
+        return
+    _answers["failed"] += 1
+    _answers["status"] = f"⚠ Last answer: not FSRS-7 ({problem})"
+    tooltip(f"FSRS-7 didn't schedule this card: {problem}.", period=5000)
+
+    def details(error):
+        if error:
+            _answers["status"] = f"⚠ Last answer: not FSRS-7 (script error: {error[:80]})"
+            print("FSRS-7 Sync script error:", error)
+
+    reviewer.web.evalWithCallback(
+        "(() => { const e = window.fsrs7SyncError || ''; window.fsrs7SyncError = ''; return e; })()", details)
 
 
 def warn_other_scheduler():
@@ -539,12 +590,16 @@ def patch_fsrs_helper():
 
 def on_profile_open():
     col = mw.col
+    reset_upkeep()
+    mw.pm.profile.pop("fsrs7SyncRevlogBaseline", None)  # from earlier versions
+    if ops.newer_elsewhere(col):
+        showWarning(NEWER_ELSEWHERE)
+        patch_fsrs_helper()
+        return
     needs_repair = ops.migrate(col)
     saved = col.get_config(ops.CONFIG_KEY, None)
-    if saved and saved.get("enabled") and ops.validate(get_config()) is None:
-        current = col.get_config(ops.SCRIPT_KEY, "") or ""
-        if ops.build_block(get_config()) not in current:
-            ops.install(col, get_config())  # keep the synced script in step with this version
+    if saved and ops.validate(get_config()) is None:
+        ops.save_settings(col, get_config())  # keep the synced script in step with this version
     if needs_repair:
         if askUser("FSRS-7 Sync was updated. Version 1 wrote FSRS-7 values into Anki's own "
                    "memory states. This version leaves them to Anki.\n\nRestore Anki's own memory "
@@ -559,12 +614,26 @@ def on_profile_open():
 
 def setup_menu():
     menu = QMenu("FSRS-7 Sync", mw)
+    status = QAction("", mw)
+    status.setEnabled(False)
+    menu.addAction(status)
+
+    def show_status():
+        cfg = get_config() if mw.col else {}
+        on = mw.col and cfg["enabled"] and ops.installed_in_collection(mw.col)
+        text = _answers["status"] if on else "FSRS-7 is off"
+        if on and _answers["failed"] > 1:
+            text += f" · {_answers['failed']} since Anki started"
+        status.setText(text)
+
+    menu.aboutToShow.connect(show_status)
+    menu.addSeparator()
     for label, fn in [
         ("Settings…", on_settings),
         ("Optimize parameters…", on_optimize),
         ("Rebuild memory states from history…", run_rebuild),
         (None, None),
-        ("Resume / update FSRS-7 scheduling", on_resume),
+        ("Resume FSRS-7 scheduling", on_resume),
         ("Pause FSRS-7 scheduling", on_pause),
         ("Remove FSRS-7 from collection…", on_remove),
         (None, None),
@@ -582,9 +651,11 @@ def setup_menu():
 setup_menu()
 wrap_toggle_enabled()
 gui_hooks.profile_did_open.append(on_profile_open)
-gui_hooks.sync_will_start.append(on_sync_will_start)
 gui_hooks.sync_did_finish.append(on_sync_did_finish)
 gui_hooks.state_did_change.append(on_state_change)
+gui_hooks.operation_did_execute.append(on_operation)
+gui_hooks.reviewer_did_show_question.append(on_question)
+gui_hooks.reviewer_did_answer_card.append(on_answered)
 gui_hooks.addons_dialog_will_delete_addons.append(on_addons_will_delete)
 gui_hooks.reviewer_will_show_context_menu.append(on_reviewer_menu)
 gui_hooks.browser_will_show_context_menu.append(on_browser_menu)

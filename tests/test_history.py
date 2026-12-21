@@ -12,12 +12,13 @@ from pkg import history  # noqa: E402
 
 LEARN, REVIEW, RELEARN, FILTERED, MANUAL, RESCHED = range(6)
 D = 86_400_000
+START = 1_600_000_000_000
 
 
-def run(entries):
+def run(entries, ignore_before=None):
     """entries: (day, ease, type, ivl, factor) -> history or None"""
-    rows = [(1, day * D, ease, t, ivl, 0, f) for day, ease, t, ivl, f in entries]
-    return history.card_histories(rows).get(1)
+    rows = [(1, START + int(day * D), ease, t, ivl, 0, f) for day, ease, t, ivl, f in entries]
+    return history.card_histories(rows, None if ignore_before is None else {1: START + ignore_before * D}).get(1)
 
 
 h = run([(0, 3, LEARN, 1, 2500), (1, 3, REVIEW, 3, 2500), (4, 1, REVIEW, -600, 2300)])
@@ -44,4 +45,10 @@ assert h["complete"] and len(h["revs"]) == 2, "old Anki reset without entry: las
 
 h = run([(0, 3, LEARN, 1, 2500), (1, 3, REVIEW, 3, 2500), (2, 0, RESCHED, 4, 5000)])
 assert len(h["revs"]) == 2, "Anki's FSRS reschedule entries ignored"
+# "Ignore cards reviewed before": learned after the date, before it, and all reviews before it
+card = [(0, 3, LEARN, 1, 2500), (1, 3, REVIEW, 3, 2500), (4, 1, REVIEW, 9, 2500), (13, 4, REVIEW, 30, 2500)]
+assert run(card, -1) == run(card) and run(card)["complete"]
+h = run(card, 2)
+assert not h["complete"] and [e for _, e in h["revs"]] == [1, 4] and h["start_ivl"] == 9, h
+assert run(card, 20) is None
 print("history rules OK")

@@ -172,7 +172,7 @@ for cid in cids:  # Anki's own FSRS-6 memory state, as Anki computes it
     col.update_card(card)
 
 cfg = dict(ops.DEFAULT_CONFIG, retention=0.85)
-ops.install(col, cfg)
+ops.save_settings(col, cfg)
 ops.rebuild_states(col, cfg, reschedule=False)
 states_before = {cid: ops.card_state(col.get_card(cid)) for cid in cids}
 check(all(states_before.values()), "fixture: every card has an FSRS-7 state")
@@ -275,7 +275,7 @@ run_reschedule()
 check({cid: col.get_card(cid).ivl for cid in cids} == unpatched_ivls,
       "paused: Helper gives exactly its own FSRS-6 intervals")
 col.undo()
-ops.install(col, dict(cfg, enabled=True))
+ops.save_settings(col, dict(cfg, enabled=True))
 print("5. FSRS-7 paused: Helper's results identical to running without FSRS-7 Sync")
 
 # ------------------------------------------------------------------ 6. Clear custom data
@@ -289,16 +289,19 @@ check({cid: ops.card_state(col.get_card(cid)) for cid in cids} == states_before,
 print("6. Helper Clear custom data: FSRS-7 states restored identically from the review history")
 
 # ------------------------------------------------------------------ 7. Remedy Hard misuse
-baseline = ops.revlog_fingerprint(col)
+_, _, snapshot = ops.cards_to_repair(col, None)
 # an ordinary new review, and synced reviews with older ids, are not edits
 col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",
                int(time.time() * 1000), cids[0], -1, 3, 10, 5, 2500, 5000, 1)
-check(not ops.history_was_edited(col, baseline), "a new review isn't an edit")
+_, edited, snapshot = ops.cards_to_repair(col, snapshot)
+check(not edited, "a new review isn't an edit")
 hard = col.db.list("select id from revlog where ease = 2")
 check(len(hard) > 0, "fixture has Hard reviews")
 col.db.execute(f"UPDATE revlog SET ease = 1, usn = -1 WHERE id IN ({','.join(map(str, hard))})")  # Helper's SQL
-check(ops.history_was_edited(col, baseline), "Remedy's edit detected")
-ops.restore_states(col, cfg, ops.all_state_cids(col))
+with_hard = set(col.db.list(f"select distinct cid from revlog where id in ({','.join(map(str, hard))})"))
+_, edited, _ = ops.cards_to_repair(col, snapshot)
+check(edited == with_hard and len(edited) < len(cids), f"exactly the remedied cards are recomputed: {len(edited)} of {len(cids)}")
+ops.restore_states(col, cfg, edited | {cids[0]})  # cids[0]: the answer added above
 for cid in cids:
     rows = col.db.all("select cid, id, ease, type, ivl, lastIvl, factor from revlog where cid = ? order by id", cid)
     expected = history.replay(fsrs7, cfg["params"], history.card_histories(rows)[cid])

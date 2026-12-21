@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 *.ankiaddon
 meta.json
+user_files/

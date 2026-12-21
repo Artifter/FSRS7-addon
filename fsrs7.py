@@ -109,7 +109,8 @@ def from_s90(w, target, d=5.0):
     for _ in range(60):
         m = (lo + hi) / 2
         k = math.exp(m)
-        if s90(w, (_c(k, S_MIN, S_MAX), _c(0.8 * k, S_MIN, S_MAX), d)) < target:
+        # recall already below 90% at `target` means the state's 90% interval is shorter
+        if retrievability(w, target, (_c(k, S_MIN, S_MAX), _c(0.8 * k, S_MIN, S_MAX), d)) < 0.9:
             lo = m
         else:
             hi = m

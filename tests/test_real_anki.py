@@ -8,7 +8,8 @@ Checked: the automatic upkeep fills in a missing state; for a new card (Good,
 then Again on another) and a review card with months of history, the script
 runs in Anki's reviewer, its customData is saved, the state equals the Python
 FSRS-7, review intervals sit in FSRS-7's fuzz range and learning delays match;
-Card Info and the Tools menu work; no JavaScript errors.
+Card Info, Optimize and the status line in the Tools menu work, also when the
+script fails; undoing an answer repairs nothing; no other JavaScript errors.
 """
 import json
 import os
@@ -47,7 +48,9 @@ pm.db.commit()
 
 run = subprocess.run([sys.executable, "-c", "import aqt; aqt.run()", "-b", str(base), "-l", "en"],
                      env=env, capture_output=True, text=True, timeout=300)
-js_errors = [line for line in run.stdout.splitlines() if line.startswith("JS error")]
+# (the last step breaks the script on purpose)
+js_errors = [line for line in run.stdout.splitlines()
+             if line.startswith("JS error") and "null (reading '" not in line]
 result_file = base / "result.json"
 if not result_file.exists():
     print(run.stdout[-3000:], run.stderr[-3000:])

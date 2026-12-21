@@ -177,7 +177,7 @@ def make_setup(name, fsrs_on, fsrs_steps, deck_steps, filtered=False, late_start
         d["conf"] = conf
         col.decks.save(d)
     cfg = dict(ops.DEFAULT_CONFIG, fsrsLearningSteps=fsrs_steps, fuzz=fuzz)
-    ops.install(col, cfg)
+    ops.save_settings(col, cfg)
     return types.SimpleNamespace(name=name, col=col, did=did, cfg=cfg, filtered=filtered,
                                  late_start=late_start, script=col.get_config("cardStateCustomizer"))
 

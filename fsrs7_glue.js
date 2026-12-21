@@ -17,6 +17,7 @@
       customData[names4[i]] = b.customData[names4[i]];
     }
     if (typeof console !== "undefined" && console.error) console.error("FSRS-7 Sync:", e);
+    if (typeof window !== "undefined") window.fsrs7SyncError = String(e); // shown by the add-on
   }
 })();
 
@@ -45,7 +46,7 @@ function fsrs7Schedule() {
   var seed = ctx.seed === undefined || ctx.seed === null ? 0 : Number(String(ctx.seed).slice(-9)) || 0;
   // Anki only accepts whole days and seconds: with a fraction it would drop
   // everything this script did and use its own intervals, without a message.
-  var maxIvl = Math.max(1, Math.floor(C.maxInterval || 36500));
+  var maxIvl = Math.max(1, Math.floor((rule && rule.maxInterval) || C.maxInterval || 36500));
   var minSecs = Math.max(1, Math.ceil(C.minLearningSecs || 60));
 
   // ----- access to the "normal" part of a state, also inside filtered decks
@@ -98,8 +99,11 @@ function fsrs7Schedule() {
     if (ms && ms.stability > 0) prev = FSRS7.fromS90(w, ms.stability, ms.difficulty || 5);
     else if (curReview) prev = FSRS7.fromS90(w, Math.max(curReview.scheduledDays, 1), 5);
     else prev = FSRS7.fromS90(w, 0.5, 5);
-    if (curReview) elapsed = Math.max(0, curReview.elapsedDays);
-    else if (curN.learning) elapsed = (curN.learning.elapsedSecs || 0) / 86400;
+    // time since the last answer; while relearning that is the lapse, and the
+    // review part only holds the interval
+    var step = curN.learning || (curN.relearning && curN.relearning.learning);
+    if (step) elapsed = (step.elapsedSecs || 0) / 86400;
+    else if (curReview) elapsed = Math.max(0, curReview.elapsedDays);
   }
   // Anki refuses an answer whose customData is over 100 bytes (UTF-8, as
   // serialized). Other tools keep keys there too (FSRS Helper adds "v"), so

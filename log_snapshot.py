@@ -1,0 +1,103 @@
+"""Remembers what each card's review log looked like, to notice later which cards'
+history was edited. Kept on this computer, not synced (no Anki imports here).
+
+Every review log row has a checksum, and a card's checksum is the sum over its
+rows, so new rows can be added without reading the whole log again.
+"""
+import array
+import json
+import os
+
+# of one revlog row, in SQL; the fields that matter for a card's history
+ROW = "((id % 1000003) * (1 + ease + 8 * type + 64 * (factor = 0)) + ivl)"
+RECENT = 2000  # latest rows kept one by one, to recognise an undone answer
+
+
+class Snapshot:
+    def __init__(self, upto=0, total=0, cards=None, recent=None, ignore=None):
+        self.upto = upto            # newest row id seen
+        self.total = total          # checksum of all rows up to it
+        self.cards = cards or {}    # card id -> checksum
+        self.recent = recent or {}  # row id -> (card id, checksum)
+        self.ignore = ignore or {}  # deck id -> "ignore cards reviewed before" (ms)
+
+    def save(self, path):
+        head = {"format": 1, "upto": self.upto, "total": self.total, "n": len(self.cards),
+                "recent": [[r, c, s] for r, (c, s) in self.recent.items()],
+                "ignore": [[d, ms] for d, ms in self.ignore.items()]}
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "wb") as f:
+            f.write(json.dumps(head).encode() + b"\n")
+            f.write(array.array("q", self.cards.keys()).tobytes())
+            f.write(array.array("q", self.cards.values()).tobytes())
+        os.replace(path + ".tmp", path)
+
+    @classmethod
+    def load(cls, path):
+        """The saved snapshot, or None if there is none or it can't be read."""
+        try:
+            with open(path, "rb") as f:
+                head = json.loads(f.readline())
+                body = array.array("q")
+                body.frombytes(f.read())
+            n = head["n"]
+            if head["format"] != 1 or len(body) != 2 * n:
+                return None
+            return cls(head["upto"], head["total"], dict(zip(body[:n], body[n:])),
+                       {r: (c, s) for r, c, s in head["recent"]}, dict(head["ignore"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+
+def _recent(db, upto):
+    return {r: (c, s) for r, c, s in db.all(
+        f"select id, cid, {ROW} from revlog where id <= ? order by id desc limit {RECENT}", upto)}
+
+
+def take(db):
+    """Snapshot of the review log as it is now."""
+    upto = db.scalar("select max(id) from revlog") or 0
+    cards = dict(db.all(f"select cid, sum({ROW}) from revlog where id <= ? group by cid", upto))
+    return Snapshot(upto, sum(cards.values()), cards, _recent(db, upto))
+
+
+def compare(db, old):
+    """(cards whose existing history changed: {card id: "edited" or "undone"}, new snapshot).
+
+    New answers aren't edits, also when they arrive by sync with an older time.
+    "undone": only the card's latest answers were taken back."""
+    changed = {}
+    cards = dict(old.cards)
+    now_total = db.scalar(f"select coalesce(sum({ROW}), 0) from revlog where id <= ?", old.upto)
+    if now_total != old.total:
+        now = dict(db.all(f"select cid, sum({ROW}) from revlog where id <= ? group by cid", old.upto))
+        differ = [c for c in now.keys() | cards.keys() if now.get(c, 0) != cards.get(c, 0)]
+        gone, still = {}, set()
+        if old.recent:
+            still = set(db.list("select id from revlog where id between ? and ?", min(old.recent), old.upto))
+            for r, (c, s) in old.recent.items():
+                if r not in still:
+                    first, lost = gone.get(c, (r, 0))
+                    gone[c] = min(first, r), lost + s
+        for c in differ:
+            before = cards.get(c, 0)
+            first, lost = gone.get(c, (0, 0))
+            if first and before - now.get(c, 0) == lost and not db.scalar(
+                    "select 1 from revlog where cid = ? and id between ? and ? limit 1", c, first, old.upto):
+                changed[c] = "undone"
+                continue
+            total, appended = 0, before == 0
+            for s in db.list(f"select {ROW} from revlog where cid = ? and id <= ? order by id", c, old.upto):
+                total += s
+                if total == before:
+                    appended = True
+                    break
+            if not appended:
+                changed[c] = "edited"
+        cards = now
+    new_rows = db.all(f"select id, cid, {ROW} from revlog where id > ? order by id", old.upto)
+    for _, c, s in new_rows:
+        cards[c] = cards.get(c, 0) + s
+    upto = new_rows[-1][0] if new_rows else old.upto
+    total = now_total + sum(s for _, _, s in new_rows)
+    return changed, Snapshot(upto, total, cards, _recent(db, upto), old.ignore)

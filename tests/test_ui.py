@@ -3,10 +3,13 @@ a stand-in main window. Needs: pip install aqt pyqt6 pyqt6-webengine
 
     QT_QPA_PLATFORM=offscreen python tests/test_ui.py ADDON_DIR
 """
+import hashlib
 import importlib.util
+import json
 import os
 import sys
 import tempfile
+import time
 import types
 
 ADDON = os.path.abspath(sys.argv[1])
@@ -19,6 +22,9 @@ from aqt.qt import QApplication, QMainWindow, QMenu  # noqa: E402
 
 app = QApplication([])
 col = Collection(os.path.join(tempfile.mkdtemp(), "c.anki2"))
+
+
+FOLDER = tempfile.mkdtemp()
 
 
 class Meta:
@@ -43,6 +49,9 @@ class FakeAddonManager:
     def allAddons(self):
         return ["fsrs7_sync", "759844606"]  # this add-on and an FSRS Helper whose code isn't loaded
 
+    def addonsFolder(self, module=None):
+        return FOLDER
+
     def addonName(self, module):
         return {"759844606": "FSRS Helper"}.get(module, module)
 
@@ -52,7 +61,7 @@ mw.col = col
 mw.addonManager = FakeAddonManager()
 mw.form = types.SimpleNamespace(menuTools=QMenu())
 mw.update_undo_actions = lambda: None
-mw.pm = types.SimpleNamespace(profile={})
+mw.pm = types.SimpleNamespace(profile={}, name="User 1")
 aqt.mw = mw
 
 spec = importlib.util.spec_from_file_location("fsrs7_sync", os.path.join(ADDON, "__init__.py"),
@@ -73,19 +82,20 @@ for hook, fn in [
     (gui_hooks.browser_will_show_context_menu, addon.on_browser_menu),
     (gui_hooks.browser_did_fetch_columns, addon.on_browser_columns),
     (gui_hooks.browser_did_fetch_row, addon.on_browser_row),
-    (gui_hooks.sync_will_start, addon.on_sync_will_start),
     (gui_hooks.sync_did_finish, addon.on_sync_did_finish),
     (gui_hooks.state_did_change, addon.on_state_change),
+    (gui_hooks.operation_did_execute, addon.on_operation),
+    (gui_hooks.reviewer_did_show_question, addon.on_question),
+    (gui_hooks.reviewer_did_answer_card, addon.on_answered),
 ]:
     assert fn in hook._hooks, fn.__name__
 
 # dialogs build
 addon.RemoveDialog(None, "intro")
 addon.RebuildDialog(None)
-addon.SettingsDialog(None, addon.get_config())
 
 # install, then a card with state
-ops.install(col, dict(ops.DEFAULT_CONFIG))
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
 note = col.new_note(col.models.by_name("Basic"))
 note["Front"] = "x"
 col.add_note(note, 1)
@@ -175,7 +185,7 @@ addon.CollectionOp = SyncOp
 addon.QueryOp = SyncQuery
 tips = []
 addon.tooltip = lambda text, **k: tips.append(text)
-ops.install(col, dict(ops.DEFAULT_CONFIG))
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
 addon.run_upkeep(thorough=True)  # first run: records the review log's fingerprint
 ops.restore_states(col, ops.get_config(col), [card.id])  # the state its review log gives
 good = ops.card_state(col.get_card(card.id))
@@ -186,21 +196,19 @@ card.custom_data = ""  # e.g. FSRS Helper's "Clear custom data"
 col.update_card(card)
 addon.on_state_change("deckBrowser", "review")  # the quick check runs on the deck list
 addon.run_upkeep()
-assert ops.card_state(col.get_card(card.id)) == good and "1 cards" in tips[-1], tips
+assert ops.card_state(col.get_card(card.id)) == good and "1 card." in tips[-1], tips
 
 now_ms = int(__import__("time").time() * 1000)
 col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",  # answered without the script
                now_ms, card.id, -1, 3, 9, 5, 2500, 5000, 1)
 addon.run_upkeep()
 assert ops.card_state(col.get_card(card.id)) == good, "the quick check leaves stale states alone"
-addon.on_sync_will_start()
 col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",  # a synced review, older id
                now_ms - 3 * 3600 * 1000, card.id, -1, 3, 9, 5, 2500, 5000, 1)
 tips.clear()
-addon.run_upkeep(after_sync=True)
+addon.after_sync()
 fresh = ops.card_state(col.get_card(card.id))
-assert fresh[1] == now_ms // 1000 and fresh != good, fresh
-assert tips and "history changed" not in tips[-1], tips
+assert fresh[1] == now_ms // 1000 and fresh != good and tips, fresh
 
 col.db.execute("update revlog set ease = 4 where id = ?", now_ms)  # history edited
 tips.clear()
@@ -241,7 +249,7 @@ for answer in (False, True):
     assert "don't predict them better" in questions[0][0] and questions[0][1].get("defaultno") and seen["penalties"] is True
     assert ops.get_config(col)["params"] == ([0.5] * 34 if answer else current)
 addon.optimizer = real_optimizer
-ops.install(col, dict(ops.get_config(col), params=current))
+ops.save_settings(col, dict(ops.get_config(col), params=current))
 
 # settings are validated fully
 good_cfg = ops.get_config(col)
@@ -251,14 +259,214 @@ for bad in ({"retention": "high"}, {"retention": float("nan")}, {"maxInterval": 
             {"decks": [{"deck": "A", "retention": 2}]}, {"params": [0.1] * 33},
             {"params": [float("inf")] + [0.1] * 33}, {"optimizerEpochs": 0}):
     assert ops.validate(dict(good_cfg, **bad)) is not None, bad
-warned.clear()
-addon.SettingsDialog.exec = lambda self: True
-addon.SettingsDialog.value = lambda self: [1, 2, 3]
-addon.on_settings()
-assert warned and "Invalid settings" in warned[-1], warned
+
+# ------------------------------------------------------------------ the settings form
+real_dialog, names = addon.SettingsDialog, [d.name for d in col.decks.all_names_and_ids()]
+exam = col.decks.id("Exam")
+own = [round(x + 0.01, 4) for x in ops.DEFAULT_CONFIG["params"]]
+full = dict(ops.get_config(col), retention=0.875, maxInterval=400, onlyListedDecks=True, fuzz=False,
+            decks=[{"deck": "Exam", "id": exam, "retention": 0.93, "maxInterval": 60, "params": own}, {"deck": "Default"}])
+for cfg in (ops.get_config(col), full, dict(ops.DEFAULT_CONFIG)):
+    assert addon.SettingsDialog(None, cfg, names).value() == cfg, "opening and saving changes nothing"
+d = addon.SettingsDialog(None, full, names)
+d.enabled.setChecked(False)
+d.retention.setValue(85.5)
+d.max_interval.setValue(1000)
+d.table.cellWidget(0, 1).setValue(d.table.cellWidget(0, 1).minimum())  # "Same as all"
+d.table.cellWidget(0, 2).setValue(0)
+d.table.selectRow(0)
+d.drop_params()
+d.table.selectRow(1)
+d.remove_rule()
+settings_module = sys.modules["fsrs7_sync.settings_dialog"]
+settings_module.QInputDialog = types.SimpleNamespace(
+    getItem=lambda *a, **k: (next(n for n in a[3] if n == "Default"), True))  # Exam isn't offered twice
+d.ask_deck()
+d.table.cellWidget(1, 2).setValue(30)
+assert d.value() == dict(full, enabled=False, retention=0.855, maxInterval=1000,
+                         decks=[{"deck": "Exam", "id": exam}, {"deck": "Default", "maxInterval": 30}]), d.value()
+problems = []
+settings_module.showWarning = lambda text, **k: problems.append(text)
+for text in ("1, 2, 3", "a, b", ""):
+    d.params.setPlainText(text)
+    d.accept()
+assert len(problems) == 3 and d.result() == 0, "a mistake keeps the form open"
+d.params.setPlainText(json.dumps(own))
+d.accept()
+assert len(problems) == 3 and d.result() == 1 and d.value()["params"] == own
+if len(sys.argv) > 2:  # screenshots
+    d = addon.SettingsDialog(None, dict(full, onlyListedDecks=False), names)
+    tabs = d.findChild(settings_module.QTabWidget)
+    for i in range(3):
+        tabs.setCurrentIndex(i)
+        d.grab().save(os.path.join(sys.argv[2], f"settings{i}.png"))
+
+
+def save_in_settings(**changes):
+    addon.SettingsDialog = lambda parent, cfg, names: types.SimpleNamespace(
+        exec=lambda: True, value=lambda: dict(cfg, **changes))
+    tips.clear()
+    addon.on_settings()
+
+
+# switching off in the settings stops the synced script, like Pause
+save_in_settings(enabled=False)
+assert not ops.installed_in_collection(col) and "off" in tips[0], tips
+addon.on_resume()
+assert ops.installed_in_collection(col) and ops.get_config(col)["enabled"]
+# saved as off by an earlier version, with the script still running: put right at the next start
+col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), enabled=False))
+addon.on_profile_open()
+assert not ops.installed_in_collection(col)
+addon.on_resume()
+
+
+# decks covered later get their states right away
+def review_card(deck, days=(40, 20)):
+    n = col.new_note(col.models.by_name("Basic"))
+    n["Front"] = f"{deck} {time.time()}"
+    col.add_note(n, deck)
+    c = n.cards()[0]
+    for k, ago in enumerate(days):
+        rid = int((time.time() - ago * 86400) * 1000)
+        while col.db.scalar("select 1 from revlog where id = ?", rid):
+            rid += 1
+        col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)", rid, c.id, -1, 3, 20, 1, 2500, 5000, min(k, 1))
+    c.type, c.queue, c.ivl, c.due = 2, 2, 20, col.sched.today
+    col.update_card(c)
+    return c.id
+
+
+in_exam = review_card(exam)
+save_in_settings(onlyListedDecks=True, decks=[{"deck": "Default"}])
+addon.run_upkeep(thorough=True)
+assert ops.card_state(col.get_card(in_exam)) is None and in_exam in addon._upkeep["skip"]
+save_in_settings(decks=[{"deck": "Default"}, {"deck": "Exam"}])
+assert ops.card_state(col.get_card(in_exam)) is not None and "1 card" in tips[-1], tips
+# also when the change arrives from another computer
+card2 = review_card(exam)
+save_in_settings(decks=[{"deck": "Default"}])
+addon.run_upkeep(thorough=True)
+col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), decks=[{"deck": "Default"}, {"deck": "Exam"}]))
+addon.run_upkeep()
+assert ops.card_state(col.get_card(card2)) is not None
+save_in_settings(onlyListedDecks=False, decks=[])
+# changed parameters: every state is recomputed
+before = ops.card_state(col.get_card(card2))
+save_in_settings(params=own)
+assert "recomputed" in tips[-1] and ops.card_state(col.get_card(card2)) != before, tips
+save_in_settings(params=list(ops.DEFAULT_CONFIG["params"]))
+
+# ------------------------------------------------------------------ undo
+many = [review_card(1) for _ in range(12)]
+addon.run_upkeep(thorough=True)
+others = {c: col.db.scalar("select mod from cards where id = ?", c) for c in many[1:]}
+
+
+def answer_with_state(cid):
+    """Answer like the reviewer does; the script stores a slightly different time."""
+    c = col.get_card(cid)
+    c.start_timer()
+    states = col._backend.get_scheduling_states(cid)
+    data = json.loads(c.custom_data)
+    data.update(s7=33.3, f7=44.4, t7=int(time.time()) - 5)
+    for k in ("again", "hard", "good", "easy"):
+        getattr(states, k).custom_data = json.dumps(data)
+    col.sched.answer_card(col.sched.build_answer(card=c, states=states, rating=2))
+
+
+answer_with_state(many[1])
+answer_with_state(many[0])
+tips.clear()
+addon.run_upkeep()
+assert col.undo_status().undo == "Answer Card" and not tips, "new answers aren't repaired"
+state = ops.card_state(col.get_card(many[1]))
+col.undo()
+addon.run_upkeep()
+assert not tips and col.undo_status().undo == "Answer Card", f"undoing one answer repairs nothing and keeps the undo history: {tips}"
+col.undo()
+addon.run_upkeep(thorough=True)
+assert not tips and all(col.db.scalar("select mod from cards where id = ?", c) == m for c, m in others.items() if c != many[1])
+# an edited rating: only that card
+edited = col.db.scalar("select max(id) from revlog where cid = ?", many[3])
+col.db.execute("update revlog set ease = 1 where id = ?", edited)
+addon.reset_upkeep()  # as after a restart: compares with the file on disk
+addon.run_upkeep()
+assert "history changed" in tips[-1] and "1 card." in tips[-1], tips
+assert [c for c, m in others.items() if col.db.scalar("select mod from cards where id = ?", c) != m and c != many[1]] == [many[3]]
+assert os.listdir(os.path.join(FOLDER, "user_files")) == [os.path.basename(addon._snapshot_path())]
+
+# work asked for while the upkeep runs isn't lost
+addon._upkeep["running"] = True
+addon.run_upkeep(thorough=True)
+assert addon._upkeep["again"] is True
+addon._upkeep["running"] = False
+addon.run_upkeep()
+assert addon._upkeep["again"] is None and not addon._upkeep["running"]
+
+# ------------------------------------------------------------------ renaming a deck, in one undo step
+save_in_settings(decks=[{"deck": "Exam", "maxInterval": 60}])
+changes = col.decks.rename(exam, "Finals")
+addon.on_operation(changes, None)
+assert ops.get_config(col)["decks"][0]["deck"] == "Finals" and '"deck": "Finals"' in col.get_config(ops.SCRIPT_KEY)
+undone = col.undo()
+addon.on_operation(undone.changes, None)
+assert col.decks.name(exam) == "Exam" and ops.get_config(col)["decks"][0]["deck"] == "Exam"
+assert '"deck": "Exam"' in col.get_config(ops.SCRIPT_KEY) and '"deck": "Finals"' not in col.get_config(ops.SCRIPT_KEY)
+
+# ------------------------------------------------------------------ did FSRS-7 schedule the last answer?
+status = lambda: (menu.aboutToShow.emit(), menu.actions()[0].text())[1]
+scripts = []
+reviewer = types.SimpleNamespace(web=types.SimpleNamespace(evalWithCallback=lambda js, cb: (scripts.append(js), cb("TypeError: x"))))
+shown_card = col.get_card(many[5])
+addon.on_question(shown_card)
+answer_with_state(many[5])
+tips.clear()
+addon.on_answered(reviewer, col.get_card(many[5]), 3)
+assert "FSRS-7 ✓" in status() and not tips, status()
+addon.on_question(col.get_card(many[6]))
+addon._answers["shown"] += 60  # the script didn't run for this one
+addon.on_answered(reviewer, col.get_card(many[6]), 3)
+assert "didn't schedule" in tips[-1] and "script error: TypeError" in status() and scripts, (tips, status())
+save_in_settings(onlyListedDecks=True)
+addon.on_question(col.get_card(many[6]))
+addon.on_answered(reviewer, col.get_card(many[6]), 3)
+assert "isn't one of your FSRS-7 decks" in status() and not any("didn't schedule" in t for t in tips), status()
+save_in_settings(onlyListedDecks=False)
+ops.pause(col)
+assert status() == "FSRS-7 is off"
+addon.on_resume()
+
+# ------------------------------------------------------------------ a newer version on another computer
+newer = col.get_config(ops.SCRIPT_KEY).replace(ops.VERSION_LINE + str(ops.SCRIPT_VERSION), ops.VERSION_LINE + "999")
+col.set_config(ops.SCRIPT_KEY, newer)
+config = col.get_config(ops.CONFIG_KEY)
+for action in (addon.on_profile_open, lambda: save_in_settings(retention=0.7), addon.on_optimize, addon.on_resume,
+               lambda: addon.run_rebuild(ask=False)):
+    warned.clear()
+    action()
+    assert warned and "newer version" in warned[0], warned
+addon.run_upkeep(thorough=True)
+assert col.get_config(ops.SCRIPT_KEY) == newer and col.get_config(ops.CONFIG_KEY) == config, "nothing overwritten"
+addon.askUser = lambda *a, **k: True
+addon.on_pause()
+assert not ops.installed_in_collection(col), "Pause still works"
+col.set_config(ops.CONFIG_KEY, dict(config, scriptVersion=ops.SCRIPT_VERSION))
+addon.SettingsDialog = real_dialog
+
+# the first Rebuild also switches the scheduler on
+col.remove_config(ops.CONFIG_KEY)
+addon.run_rebuild(ask=False)
+assert ops.installed_in_collection(col) and ops.get_config(col)["enabled"]
+
+# any change to the script needs a new version number (here: update the number, then the hash)
+script = open(os.path.join(ADDON, "fsrs7_core.js")).read() + open(os.path.join(ADDON, "fsrs7_glue.js")).read()
+digest = {"version": ops.SCRIPT_VERSION, "sha1": hashlib.sha1(script.encode()).hexdigest()}
+known = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "script_version.json")))
+assert known == digest, f"the script changed: raise SCRIPT_VERSION in collection_ops.py and store {digest}"
 
 # other code in the custom scheduling field that sets intervals: warned once per version of it
-ops.install(col, ops.get_config(col))
+ops.save_settings(col, ops.get_config(col))
 warned.clear()
 col.set_config(ops.SCRIPT_KEY, col.get_config(ops.SCRIPT_KEY) + "var mine = 1;")
 addon.warn_other_scheduler()

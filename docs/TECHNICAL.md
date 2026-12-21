@@ -32,18 +32,18 @@ stabilities and the difficulty. See the
 for the formulas. `fsrs7.py` and `fsrs7_core.js` are ports of fsrs-rs's `model_v7.rs`.
 
 ## Settings
-| Setting | Default | |
-|---|---|---|
-| `retention` | 0.9 | desired retention |
-| `maxInterval` | 36500 | whole days |
-| `fuzz` | true | spread review intervals of 2.5 days or more |
-| `fsrsLearningSteps` | true | `false` keeps the learning and relearning steps from Deck Options |
-| `minLearningSecs` | 60 | shortest learning delay |
-| `decks` | `[]` | per-deck values, e.g. `{"deck": "Japanese", "retention": 0.85}`; subdecks inherit them, and a deck can have its own `params` |
-| `onlyListedDecks` | false | use FSRS-7 only for the decks listed in `decks` |
-| `optimizerEpochs` | 9 | most passes over the data |
-| `optimizerMaxReviews` | 1000000 | above this, a random sample of cards is used |
-| `optimizerSchedulingPenalties` | true | avoid tiny same-day intervals and sudden interval jumps |
+Saved in the collection, so they sync. **Schedule with FSRS-7** off does the same as
+Pause.
+
+- **Decks:** a rule covers its subdecks, and the closest rule wins. Values left at
+  "Same as all" follow the General tab. Rules remember the deck's id and follow
+  renames; a deck renamed on a phone is updated when a computer with the add-on
+  syncs.
+- **Own parameters:** list the deck, then pick it in *Optimize parameters…*.
+- **"Ignore cards reviewed before"** in Deck Options is respected, for training and
+  for card states.
+- **Shortest learning delay** (60 s) only matters while FSRS-7 chooses the learning
+  delays. With that off, the learning and relearning steps in Deck Options apply.
 
 ## Learning and review
 Intervals under a day keep a card in learning; from one day on it is a review card,
@@ -52,16 +52,24 @@ day starts, so due times don't jump at the switch. Again counts as a lapse only 
 review cards. Anki's built-in FSRS switches at half a day.
 
 ## Keeping states in step
-States are derived from the review log. The add-on recomputes them when they are
-missing, when a card was answered without the script (for example while paused), and
-when the log was edited. It checks at startup, after each sync, and when you return
-to the deck list.
+States are derived from the review log. The add-on recomputes them for cards that
+have none, that were answered without the script (for example while paused), or whose
+history was edited. It checks at startup, after each sync, after a change of settings
+and when you return to the deck list. To recognise edits it keeps a small checksum
+per card in `user_files` on that computer. Undoing an answer isn't an edit: Anki puts
+the card's earlier state back, so nothing is recomputed and your undo history stays.
 
 When two devices changed the same card, Anki keeps the copy with the newer
 modification time. These automatic writes therefore only move that time one second
 past its previous value, so an answer from a device that hasn't synced yet always
 wins. **Rebuild** and **Remove** save normally and can be undone, so sync your other
-devices before using them.
+devices before using them. Rebuild leaves overdue cards that stay due on their date.
+
+## Several computers
+The synced script carries a version number. A computer with an older add-on doesn't
+replace a newer script: it asks you to update, and until then only Pause and Remove
+work there. Versions before this protection (December 2026) don't know about it, so
+update every computer once.
 
 ## FSRS Helper
 Helper's Reschedule, Easy Days and Disperse siblings get FSRS-7's interval, and
@@ -87,6 +95,7 @@ the last three also need `aqt pyqt6 pyqt6-webengine` and
 ```
 python tests/test_math.py .            # model and optimizer against fsrs-rs
 python tests/test_history.py .         # review-log rules
+python tests/test_log_snapshot.py .    # noticing edited histories
 node   tests/test_script.js .          # the scheduler script on its own
 python tests/test_e2e.py .             # real Anki backend, install to removal
 python tests/test_sync_conflict.py .   # two devices and Anki's sync server

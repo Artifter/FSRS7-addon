@@ -64,7 +64,7 @@ def setup():
     col.update_card(c)
     ids["review"] = c.id
     cfg = dict(ops.DEFAULT_CONFIG, enabled=True)
-    ops.install(col, cfg)
+    ops.save_settings(col, cfg)
     check(ops.installed_in_collection(col), "scheduler installed in the collection's custom scheduling")
     check(ops.card_state(col.get_card(ids["review"])) is None, "review card has no FSRS-7 state yet")
     addon.run_upkeep(thorough=True)  # what happens at startup / after sync
@@ -133,6 +133,7 @@ def answer_next():
                 secs = after.due - t_answer
                 check(abs(secs - max(60, ivl * 86400)) < 120,
                       f"card {card.id}: learning delay {secs:.0f} s = FSRS-7's {ivl * 86400:.0f} s")
+        check(addon._answers["status"].startswith("Last answer: FSRS-7 ✓"), f"status: {addon._answers['status']}")
         step(answer_next, 1500)
 
     step(press, 2500)
@@ -190,8 +191,68 @@ def optimize():
         check(json.dumps(params) in mw.col.get_config("cardStateCustomizer"), "new parameters are in the synced script")
         check(tips and "recomputed for" in tips[-1] and not ops.missing_state_cids(mw.col),
               f"states recomputed with them: {tips[-1:]}")
-        finish()
+        undo()
     step(wait, 200)
+
+
+def study(front, rating, then):
+    """Add a new card, answer it in the reviewer, call then(card id)."""
+    n = mw.col.new_note(mw.col.models.by_name("Basic")); n["Front"] = front; mw.col.add_note(n, 1)
+    cid = n.cards()[0].id
+    others = [c for c in mw.col.find_cards("is:new or is:due or is:learn") if c != cid]
+    if others:
+        mw.col.sched.bury_cards(others)
+    mw.moveToState("deckBrowser")
+    step(lambda: mw.moveToState("review"), 1500)  # let the page load
+
+    def answer():
+        check(mw.reviewer.card is not None and mw.reviewer.card.id == cid, f"{front}: shown")
+        mw.reviewer._showAnswer()
+        step(lambda: (mw.reviewer._answerCard(rating), step(lambda: then(cid), 1500)), 1000)
+    step(answer, 5000)
+
+
+def undo():
+    """Study a card, let the upkeep see it, undo it: nothing is repaired, undo stays."""
+    tips = []
+    addon.tooltip = lambda text, **k: tips.append(text)
+
+    def answered(cid):
+        mw.moveToState("deckBrowser")
+        addon.run_upkeep()
+        step(lambda: take_back(cid), 1000)
+
+    def take_back(cid):
+        before = dict(mw.col.db.all("select id, mod from cards where id != ?", cid))
+        check(mw.col.undo_status().undo == "Answer Card", f"undo offers the answer: {mw.col.undo_status().undo}")
+        mw.undo()
+        step(lambda: (addon.run_upkeep(), step(lambda: verify(cid, before), 1000)), 1000)
+
+    def verify(cid, before):
+        after = dict(mw.col.db.all("select id, mod from cards where id != ?", cid))
+        check(not mw.col.db.scalar("select count() from revlog where cid = ?", cid) and before == after and not tips
+              and mw.col.undo_status().redo == "Answer Card",
+              f"undoing an answer repairs nothing and keeps undo/redo: {tips} {mw.col.undo_status().redo}")
+        broken()
+    study("undo me", 3, answered)
+
+
+def broken():
+    """The status line reports a script that really fails in the web view."""
+    script = mw.col.get_config("cardStateCustomizer")
+    start = script.index('"params": ['); end = script.index("]", start) + 1
+    mw.col.set_config("cardStateCustomizer", script[:start] + '"params": null' + script[end:])
+    tips = []
+    addon.tooltip = lambda text, **k: tips.append(text)
+
+    def verify(cid):
+        status = addon._answers["status"]
+        check("script error" in status and "TypeError" in status and any("didn't schedule" in t for t in tips),
+              f"a failing script is reported: {status} {tips}")
+        check(mw.col.get_card(cid).type in (1, 2), "and Anki scheduled the card itself")
+        mw.col.set_config("cardStateCustomizer", script)
+        finish()
+    study("broken script", 3, verify)
 
 
 def on_open():

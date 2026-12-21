@@ -111,7 +111,7 @@ def desktop_with_history(rng):
         card.memory_state = FSRSMemoryState(stability=cms.stability, difficulty=cms.difficulty)
         col.update_card(card)
         cids.append(card.id)
-    ops.install(col, dict(ops.DEFAULT_CONFIG))  # just installed: no FSRS-7 states yet
+    ops.save_settings(col, dict(ops.DEFAULT_CONFIG))  # just installed: no FSRS-7 states yet
     return col, cids
 
 

@@ -12,14 +12,16 @@ Anki writes. The optional reschedule in the rebuild uses Anki's own
 "Set due date", which is undoable and logged in the review log.
 `remove_from_collection` takes out 1 and 3 and switches 2 off.
 """
+import calendar
 import json
 import math
 import os
 import random
 import re
+import time
 from types import SimpleNamespace
 
-from . import fsrs7, history
+from . import fsrs7, history, log_snapshot
 
 ADDON_DIR = os.path.dirname(__file__)
 CONFIG_KEY = "fsrs7SyncConfig"
@@ -27,7 +29,11 @@ SCRIPT_KEY = "cardStateCustomizer"
 BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
 END = "// ==== END FSRS7-SYNC ===="
 CD_KEYS = ("s7", "f7", "d7", "t7")
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+# Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
+# checks). A computer never replaces a newer script from another computer.
+SCRIPT_VERSION = 1
+VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_REVIEW = 2
 TYPE_REVIEW = 2
@@ -46,7 +52,8 @@ DEFAULT_CONFIG = {
     "fsrsLearningSteps": True,
     "minLearningSecs": 60,
     "onlyListedDecks": False,
-    # e.g. [{"deck": "Japanese", "retention": 0.85, "params": [34 numbers]}]
+    # e.g. [{"deck": "Japanese", "id": deck id, "retention": 0.85, "maxInterval": 180,
+    #        "params": [34 numbers]}]; everything but "deck" is optional
     "decks": [],
     "optimizerEpochs": 9,  # passes over the data at most; the optimizer also stops after 400 steps
     # Avoid parameters that give tiny same-day intervals or huge interval jumps.
@@ -108,13 +115,23 @@ def validate(cfg):
             return f"deck rule {r['deck']}: params must be 34 numbers."
         if "retention" in r and not ok_retention(r["retention"]):
             return f"deck rule {r['deck']}: retention must be between 0.5 and 0.99."
+        if "maxInterval" in r and not (_whole(r["maxInterval"]) and 1 <= r["maxInterval"] <= 36500):
+            return f"deck rule {r['deck']}: maxInterval must be a whole number of days between 1 and 36500."
+    names = [r["deck"] for r in cfg["decks"]]
+    if len(set(names)) < len(names):
+        return "each deck can only be listed once."
     return None
+
+
+RULE_KEYS = ("deck", "retention", "maxInterval", "params")
 
 
 def build_block(cfg):
     script_cfg = {k: cfg[k] for k in SCRIPT_KEYS if k in cfg}
+    script_cfg["decks"] = [{k: r[k] for k in RULE_KEYS if k in r} for r in cfg.get("decks", [])]
     return "\n".join([
         BEGIN,
+        VERSION_LINE + str(SCRIPT_VERSION),
         "var FSRS7_CONFIG = " + json.dumps(script_cfg) + ";",
         _read("fsrs7_core.js"),
         _read("fsrs7_glue.js"),
@@ -154,20 +171,58 @@ def installed_in_collection(col):
     return BEGIN in (col.get_config(SCRIPT_KEY, "") or "")
 
 
-def install(col, cfg, undoable=False):
-    """Write settings and our block, keeping the user's own scheduling code as is."""
-    cfg = dict(cfg, schemaVersion=SCHEMA_VERSION)
-    col.set_config(CONFIG_KEY, cfg, undoable=undoable)
-    other = strip_block(col.get_config(SCRIPT_KEY, "") or "")
-    col.set_config(SCRIPT_KEY, build_block(cfg) + "\n" + other, undoable=undoable)
+def save_settings(col, cfg, undoable=False):
+    """Write the settings and make the synced script match them: our block in
+    front of the user's own scheduling code when FSRS-7 is on, no block when off."""
+    cfg = dict(cfg, schemaVersion=SCHEMA_VERSION, scriptVersion=SCRIPT_VERSION)
+    link_decks(col, cfg)
+    if cfg != col.get_config(CONFIG_KEY, None):
+        col.set_config(CONFIG_KEY, cfg, undoable=undoable)
+    script = col.get_config(SCRIPT_KEY, "") or ""
+    new = strip_block(script)
+    if cfg.get("enabled"):
+        new = build_block(cfg) + "\n" + new
+    if new != script:
+        col.set_config(SCRIPT_KEY, new, undoable=undoable)
 
 
 def pause(col, undoable=False):
     """Stop FSRS-7 scheduling but keep the per-card states."""
-    col.set_config(SCRIPT_KEY, strip_block(col.get_config(SCRIPT_KEY, "") or ""), undoable=undoable)
+    script = col.get_config(SCRIPT_KEY, "") or ""
+    if BEGIN in script:
+        col.set_config(SCRIPT_KEY, strip_block(script), undoable=undoable)
     saved = col.get_config(CONFIG_KEY, None)
     if saved is not None:
         col.set_config(CONFIG_KEY, dict(saved, enabled=False), undoable=undoable)
+
+
+def newer_elsewhere(col):
+    """True if another computer set this collection up with a newer version of the
+    add-on, whose script and settings this version must not overwrite."""
+    found = re.search(re.escape(VERSION_LINE) + r"(\d+)", col.get_config(SCRIPT_KEY, "") or "")
+    saved = col.get_config(CONFIG_KEY, None) or {}
+    return ((found is not None and int(found.group(1)) > SCRIPT_VERSION)
+            or saved.get("scriptVersion", 0) > SCRIPT_VERSION
+            or saved.get("schemaVersion", 0) > SCHEMA_VERSION)
+
+
+def link_decks(col, cfg):
+    """Tie each deck rule to its deck's id and follow renames. The script matches
+    by name, the only thing Anki gives it. True if `cfg` changed."""
+    names = {d.id: d.name for d in col.decks.all_names_and_ids()}
+    ids = {name: did for did, name in names.items()}
+    rules, changed = [], False
+    for r in cfg.get("decks", []):
+        r = dict(r)
+        if r.get("id") in names:
+            if r["deck"] != names[r["id"]]:
+                r["deck"], changed = names[r["id"]], True
+        elif r["deck"] in ids and r.get("id") != ids[r["deck"]]:
+            r["id"], changed = ids[r["deck"]], True
+        rules.append(r)
+    if changed:
+        cfg["decks"] = rules
+    return changed
 
 
 def deck_rule(cfg, deck_name):
@@ -179,11 +234,12 @@ def deck_rule(cfg, deck_name):
     return best
 
 
-def params_and_retention(cfg, deck_name):
+def settings_for(cfg, deck_name):
+    """What applies to a deck: covered, params, retention, max_interval."""
     rule = deck_rule(cfg, deck_name)
-    w = rule["params"] if rule and "params" in rule else cfg["params"]
-    dr = rule["retention"] if rule and "retention" in rule else cfg["retention"]
-    return rule, w, dr
+    pick = {**cfg, **(rule or {})}
+    return SimpleNamespace(covered=bool(rule) or not cfg.get("onlyListedDecks"), params=pick["params"],
+                           retention=pick["retention"], max_interval=int(pick["maxInterval"]))
 
 
 # ---------------------------------------------------------------- per-card data
@@ -259,11 +315,32 @@ def cards_with_states(col):
     return out
 
 
+def ignore_dates(col, dids=None):
+    """{deck id: ms} for decks whose preset has "Ignore cards reviewed before"."""
+    out = {}
+    for did in dids if dids is not None else [d.id for d in col.decks.all_names_and_ids()]:
+        date = col.decks.config_dict_for_deck_id(did).get("ignoreRevlogsBeforeDate") or ""
+        try:
+            out[did] = calendar.timegm(time.strptime(date, "%Y-%m-%d")) * 1000  # UTC, like Anki
+        except ValueError:
+            pass
+    return out
+
+
+def _ignore_before(col, where=""):
+    """{card id: ms} for the cards that date applies to."""
+    home = "(case when odid then odid else did end)"
+    dates = ignore_dates(col, col.db.list(f"select distinct {home} from cards {where}"))
+    if not dates:
+        return {}
+    return {cid: dates[did] for cid, did in col.db.all(f"select id, {home} from cards {where}") if did in dates}
+
+
 def read_histories(col):
     rows = col.db.all(
         "select cid, id, ease, type, ivl, lastIvl, factor from revlog order by cid, id"
     )
-    return history.card_histories(rows)
+    return history.card_histories(rows, _ignore_before(col))
 
 
 def fuzz_days(ivl, seed):
@@ -294,9 +371,10 @@ def rebuild_states(col, cfg, reschedule):
             card = col.get_card(cid)
         except Exception:
             continue  # deleted card, orphaned review log rows
-        rule, w, dr = params_and_retention(cfg, deck_names.get(card.odid or card.did, ""))
-        if cfg.get("onlyListedDecks") and not rule:
+        deck = settings_for(cfg, deck_names.get(card.odid or card.did, ""))
+        if not deck.covered:
             continue
+        w = deck.params
         st = history.replay(fsrs7, w, h)
         last = h["revs"][-1][0]
         data = _load_cd(card)
@@ -317,10 +395,11 @@ def rebuild_states(col, cfg, reschedule):
             if card.odid:
                 skipped_filtered += 1
                 continue
-            ivl = min(fuzz_days(fsrs7.interval(w, st, dr), cid), int(cfg["maxInterval"]))
+            ivl = min(fuzz_days(fsrs7.interval(w, st, deck.retention), cid), deck.max_interval)
             days_ago = max(0, (cutoff_ms - last) // MS_PER_DAY)
             target = today - days_ago + ivl
-            if target != card.due:
+            # a card that is due and stays due keeps its date: it says how overdue it is
+            if target != card.due and not (card.due <= today and target <= today):
                 due_groups.setdefault(max(0, target - today), []).append(cid)
 
     # cards whose history no longer counts (e.g. reset to new) lose stale states
@@ -347,14 +426,15 @@ def rebuild_states(col, cfg, reschedule):
 # customData keys and make no undo entry: the states are derived data.
 
 def _histories_for(col, cids):
-    rows = []
+    rows, ignore = [], {}
     cids = list(cids)
     for i in range(0, len(cids), 500):
         chunk = ",".join(str(int(c)) for c in cids[i:i + 500])
         rows += col.db.all(
             "select cid, id, ease, type, ivl, lastIvl, factor from revlog "
             f"where cid in ({chunk}) order by cid, id")
-    return history.card_histories(rows)
+        ignore.update(_ignore_before(col, f"where id in ({chunk})"))
+    return history.card_histories(rows, ignore)
 
 
 # Review log rows that are answers, as Anki's FSRS counts them: not Manual /
@@ -432,10 +512,10 @@ def restore_states(col, cfg, cids):
             if strip_card_keys(card):
                 changed.append(card)
             continue
-        rule, w, _ = params_and_retention(cfg, deck_names.get(card.odid or card.did, ""))
-        if cfg.get("onlyListedDecks") and not rule:
+        deck = settings_for(cfg, deck_names.get(card.odid or card.did, ""))
+        if not deck.covered:
             continue
-        st = history.replay(fsrs7, w, h)
+        st = history.replay(fsrs7, deck.params, h)
         data = _load_cd(card)
         data.update({
             "s7": float(f"{st[0]:.5g}"), "f7": float(f"{st[1]:.5g}"),
@@ -448,21 +528,67 @@ def restore_states(col, cfg, cids):
     return SimpleNamespace(changes=save_derived(col, changed), count=len(changed))
 
 
-def revlog_fingerprint(col, upto=None):
-    """(max id, count, sum of ratings) of the review log, optionally only rows
-    with id <= upto. New answers and synced reviews only add rows; a change in
-    the rows up to a previous max id means the existing history was edited."""
-    if upto is None:
-        mx, n, total = col.db.first("select max(id), count(), total(ease) from revlog")
-        return (mx or 0, n, int(total or 0))
-    n, total = col.db.first("select count(), total(ease) from revlog where id <= ?", upto)
-    return (upto, n, int(total or 0))
+def cards_to_repair(col, snapshot, thorough=False, skip=()):
+    """(cards whose FSRS-7 state must be recomputed, of those the ones whose
+    history was edited, new snapshot of the review log).
+
+    `snapshot`: log_snapshot.Snapshot from last time, or None the first time.
+    `thorough`: also look for cards answered where the script didn't run.
+    `skip`: cards that couldn't get a state before."""
+    ignore = ignore_dates(col)
+    edited = set()
+    if snapshot is None:
+        new = log_snapshot.take(col.db)
+    else:
+        changed, new = log_snapshot.compare(col.db, snapshot)
+        for cid, how in changed.items():
+            if how == "undone" and _in_step(col, cid):
+                continue  # Anki's undo put the card's earlier state back too
+            edited.add(cid)
+        moved = [d for d in ignore.keys() | snapshot.ignore.keys() if ignore.get(d) != snapshot.ignore.get(d)]
+        if moved:
+            dids = ",".join(str(int(d)) for d in moved)
+            edited.update(col.db.list(
+                f"select id from cards where type != 0 and (did in ({dids}) or odid in ({dids}))"))
+    new.ignore = ignore
+    cids = set(missing_state_cids(col))
+    if thorough:
+        cids |= set(stale_state_cids(col))
+    return sorted((cids - set(skip)) | edited), edited, new
 
 
-def history_was_edited(col, baseline):
-    if not baseline:
-        return False
-    return tuple(revlog_fingerprint(col, baseline[0])) != tuple(baseline)
+def _in_step(col, cid):
+    """The card has no state newer than its last answer in the review log."""
+    try:
+        found = card_state(col.get_card(cid))
+    except Exception:
+        return True  # the card is gone
+    answered = col.db.scalar(f"select max(id) from revlog where cid = ? and {ANSWERED}", cid)
+    return found is None or (answered is not None and found[1] <= answered / 1000 + 2)
+
+
+def why_not_fsrs7(col, card):
+    """Why FSRS-7 isn't meant to schedule the card being shown ("" if it is)."""
+    cfg = get_config(col)
+    if not cfg.get("enabled") or not installed_in_collection(col):
+        return "FSRS-7 is off"
+    name = col.decks.name(card.odid or card.did)
+    if not settings_for(cfg, name).covered:
+        return f"“{name}” isn't one of your FSRS-7 decks"
+    if card.odid and not col.decks.get(card.did).get("resched", True):
+        return "this filtered deck doesn't reschedule"
+    return ""
+
+
+def why_not_scheduled(card, shown_at):
+    """`card` as saved after an answer: "" if FSRS-7 scheduled it, else the problem.
+    The script stamps the state's time when the card is shown."""
+    found = card_state(card)
+    if found is not None and found[1] >= int(shown_at) - 5:
+        return ""
+    if found is None and len(card.custom_data.encode()) > 40:
+        return "another add-on's data leaves no room for its FSRS-7 state"
+    return "Anki's own interval was used"
 
 
 def card_fsrs7_interval(col, card, cfg=None):
@@ -472,13 +598,13 @@ def card_fsrs7_interval(col, card, cfg=None):
     cfg = cfg or get_config(col)
     if not cfg.get("enabled"):
         return None
-    rule, w, dr = params_and_retention(cfg, col.decks.name(card.odid or card.did))
-    if cfg.get("onlyListedDecks") and not rule:
+    deck = settings_for(cfg, col.decks.name(card.odid or card.did))
+    if not deck.covered:
         return None
-    found = current_state(col, card, w)
+    found = current_state(col, card, deck.params)
     if found is None:
         return None
-    return min(fsrs7.interval(w, found[0], dr), float(cfg["maxInterval"]))
+    return min(fsrs7.interval(deck.params, found[0], deck.retention), float(deck.max_interval))
 
 
 def equivalent_power_stability(interval, retention, decay):
@@ -600,16 +726,15 @@ def migrate(col):
     cfg["schemaVersion"] = SCHEMA_VERSION
     col.set_config(CONFIG_KEY, cfg)
     if version < 2 and cfg.get("enabled"):
-        install(col, cfg)
+        save_settings(col, cfg)
     return bool(cfg.get("memoryRepairNeeded"))
 
 
 def card_fsrs7_info(col, card, cfg=None):
     """FSRS-7 numbers for one card (read only)."""
-    import time
-
     cfg = cfg or get_config(col)
-    _, w, dr = params_and_retention(cfg, col.decks.name(card.odid or card.did))
+    deck = settings_for(cfg, col.decks.name(card.odid or card.did))
+    w, dr = deck.params, deck.retention
     found = current_state(col, card, w)
     if found is None:
         return None
@@ -621,7 +746,7 @@ def card_fsrs7_info(col, card, cfg=None):
         "fast": st[1],
         "difficulty": st[2],
         "retrievability": fsrs7.retrievability(w, elapsed, st),
-        "interval": fsrs7.interval(w, st, dr),
+        "interval": min(fsrs7.interval(w, st, dr), deck.max_interval),
         "retention": dr,
         "last_answer": t7,
     }

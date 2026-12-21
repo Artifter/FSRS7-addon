@@ -15,8 +15,10 @@ own answer_card. The checks are about leaving no trace:
   memory state equals what Anki computes from the review log;
 - upgrading from version 1 repairs what version 1 wrote.
 """
+import collections
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -35,6 +37,7 @@ from anki.scheduler_pb2 import SchedulingStates  # noqa: E402
 from google.protobuf.json_format import MessageToDict, ParseDict  # noqa: E402
 
 from fsrs7_sync import collection_ops as ops  # noqa: E402
+from fsrs7_sync import fsrs7  # noqa: E402
 
 USER_SCRIPT = "  // my own scheduling tweak\nvar mine = 1;\n\n"
 RATINGS = ("again", "hard", "good", "easy")
@@ -196,7 +199,7 @@ untouched = add_card(col, deck_steps, "c", '{"keep":true}')
 reset_me = add_card(col, deck_steps, "d")
 untouched_row = card_row(col, untouched)
 
-ops.install(col, dict(ops.DEFAULT_CONFIG))
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
 script = col.get_config("cardStateCustomizer")
 check(script.startswith(ops.BEGIN) and script.endswith("\n" + USER_SCRIPT), "block in front of user code")
 
@@ -286,7 +289,7 @@ print("FSRS on: install, review, rebuild, undo, remove, FSRS-6 reschedule OK")
 # ------------------------------------------------------------------ FSRS off
 col = new_col()
 cid = add_card(col, 1, "sm2")
-ops.install(col, dict(ops.DEFAULT_CONFIG))
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
 for r in (CardAnswer.GOOD, CardAnswer.GOOD, CardAnswer.AGAIN, CardAnswer.GOOD, CardAnswer.EASY):
     card = answer(col, cid, r)
     check(card.memory_state is None, "FSRS off: no memory state written")
@@ -299,7 +302,7 @@ print("FSRS off: SM-2 data intact, clean removal OK")
 # ------------------------------------------------------------------ learning / relearning steps
 col = new_col()
 col.set_config("fsrs", True)
-ops.install(col, dict(ops.DEFAULT_CONFIG))  # deck steps are Anki's default 1m 10m / relearn 10m
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))  # deck steps are Anki's default 1m 10m / relearn 10m
 cid = add_card(col, 1, "learn")
 c = answer(col, cid, CardAnswer.AGAIN)
 check(c.type == 1 and c.queue == 1 and secs_until_due(c) < 400, "FSRS-7 step: Again on new card -> about a minute")
@@ -329,7 +332,7 @@ check(c.type == 2 and c.lapses == 1, "relearning graduates on an FSRS-7 interval
 # Anki's own steps, FSRS-7 only for the graduating interval
 col = new_col()
 col.set_config("fsrs", True)
-ops.install(col, dict(ops.DEFAULT_CONFIG, fsrsLearningSteps=False))
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fsrsLearningSteps=False))
 cid = add_card(col, 1, "anki steps")
 c = answer(col, cid, CardAnswer.GOOD)
 check(c.type == 1 and 500 < secs_until_due(c) < 1000, "Anki steps: Good on new card -> Anki's 10 min step")
@@ -356,7 +359,7 @@ c["new"].update({"ints": [2, 3, 7], "perDay": 1})
 c["lapse"].update({"minInt": 3, "mult": 0.5, "leechFails": 2, "leechAction": 0})
 c["easyDaysPercentages"] = [0.0] * 7
 col.decks.update_config(c)
-ops.install(col, dict(ops.DEFAULT_CONFIG, fuzz=False))
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fuzz=False))
 ivls = {}
 for deck in (1, strict):
     cid = add_card(col, deck, f"options {deck}")
@@ -381,10 +384,164 @@ for i in range(3):
 col.decks.select(strict)
 check(col.sched.counts()[0] <= 1, f"the preset's new cards/day limit applies: {col.sched.counts()}")
 # a cap that isn't whole (an older settings version allowed it): Anki accepts the answer, capped
-ops.install(col, dict(ops.DEFAULT_CONFIG, maxInterval=30.5))
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, maxInterval=30.5))
 capped = add_card(col, 1, "capped")
 check(answer(col, capped, CardAnswer.EASY).ivl == 30, f"fractional maximum interval: {col.get_card(capped).ivl}")
 print("Deck Options: which apply, which don't OK")
+
+# ------------------------------------------------------------------ relearning card without a state
+def review_card(col, did=1, answers=((50, 3), (20, 3)), ivl=30, due=None, rows=None):
+    """A review card with answers (days ago, rating) in the review log."""
+    cid = add_card(col, did, f"r{time.time()}")
+    for k, (days, rating) in enumerate(answers):
+        rid = int((time.time() - days * 86400) * 1000)
+        while col.db.scalar("select 1 from revlog where id = ?", rid):
+            rid += 1
+        kind, factor = (rows[k] if rows else (0 if k == 0 else 1, 2500))
+        col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)", rid, cid, -1, rating, ivl, 1, factor, 5000, kind)
+    c = col.get_card(cid)
+    c.type, c.queue, c.ivl = 2, 2, ivl
+    c.due = col.sched.today - int(answers[-1][0]) + ivl if due is None else due
+    c.last_review_time = int(time.time() - answers[-1][0] * 86400)
+    col.update_card(c)
+    return cid
+
+
+for fsrs in (True, False):
+    col = new_col()
+    col.set_config("fsrs", fsrs)
+    cid = review_card(col, answers=((400, 3), (200, 3)), ivl=200)
+    if fsrs:
+        cms, c = col.compute_memory_state(cid), col.get_card(cid)
+        c.memory_state = FSRSMemoryState(stability=cms.stability, difficulty=cms.difficulty)
+        col.update_card(c)
+    c = answer(col, cid, CardAnswer.AGAIN)  # without the script: Anki's 10 min relearning step
+    c.due -= 480  # 8 of the 10 minutes later
+    col.update_card(c)
+    check(c.type == 3 and not has_our_keys(col, cid), "relearning, no FSRS-7 state")
+    ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
+    states = col._backend.get_scheduling_states(cid).current.normal.relearning
+    after = json.loads(answer(col, cid, CardAnswer.GOOD).custom_data)
+    ms = states.review.memory_state.stability if fsrs else states.review.scheduled_days
+    start = fsrs7.from_s90(ops.DEFAULT_CONFIG["params"], ms, states.review.memory_state.difficulty if fsrs else 5.0)
+    want = fsrs7.step(ops.DEFAULT_CONFIG["params"], start, states.learning.elapsed_secs / 86400, 3)
+    check(400 < states.learning.elapsed_secs < 560 and abs(after["s7"] - want[0]) < 2e-3 * want[0]
+          and abs(after["f7"] - want[1]) < 2e-3 * want[1], f"times the minutes since the lapse (FSRS {fsrs}): {after} {want}")
+print("relearning cards without a state OK")
+
+# ------------------------------------------------------------------ rebuild keeps a backlog
+col = new_col()
+col.set_config("fsrs", True)
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
+overdue = [review_card(col, answers=((900 + i, 3), (800 + i, 3)), ivl=5 + i) for i in range(3)]  # due long ago
+early = review_card(col, answers=((60, 3), (30, 3)), ivl=5)  # overdue for Anki, not yet due for FSRS-7
+later = review_card(col, answers=((900, 1), (899, 1), (898, 1)), ivl=2000)  # far too late for FSRS-7
+dues = [col.get_card(c).due for c in overdue]
+rows = col.db.scalar("select count() from revlog")
+out = ops.rebuild_states(col, ops.get_config(col), True)
+today = col.sched.today
+check([col.get_card(c).due for c in overdue] == dues, "overdue cards keep their dates")
+check(col.get_card(early).due > today and col.get_card(later).due == today and out.moved == 2, "others move")
+check(col.db.scalar("select count() from revlog") == rows + 2, "log entries only for moved cards")
+again = ops.rebuild_states(col, ops.get_config(col), True)
+check(again.moved == 0 and col.db.scalar("select count() from revlog") == rows + 2, "a second rebuild moves nothing")
+print("rebuild leaves a backlog alone OK")
+
+# ------------------------------------------------------------------ renamed decks, per-deck limits
+col = new_col()
+col.set_config("fsrs", True)
+did, sub, other = col.decks.id("Exam"), col.decks.id("Exam::Part"), col.decks.id("Other")
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fuzz=False, decks=[{"deck": "Exam", "maxInterval": 7}]))
+check(ops.get_config(col)["decks"][0]["id"] == did, "rule tied to the deck's id")
+script = col.get_config("cardStateCustomizer")
+check('"decks": [{"deck": "Exam", "maxInterval": 7}]' in script, "script gets the rule, without the id")
+for deck, most in ((did, 7), (sub, 7), (other, None)):
+    cid = add_card(col, deck, f"limit {deck}")
+    ivl = answer(col, cid, CardAnswer.EASY).ivl
+    check(ivl == most if most else ivl > 30, f"per-deck maximum interval: {ivl}")
+    check(ops.card_fsrs7_interval(col, col.get_card(cid)) == most or not most, "same limit for FSRS Helper")
+col.decks.rename(did, "Finals")
+cfg = ops.get_config(col)
+check(ops.link_decks(col, cfg) and cfg["decks"][0]["deck"] == "Finals" and not ops.link_decks(col, cfg), "rename followed")
+ops.save_settings(col, cfg)
+check(answer(col, add_card(col, sub, "renamed"), CardAnswer.EASY).ivl == 7, "limit applies after the rename")
+print("deck rules follow renames, per-deck maximum interval OK")
+
+# ------------------------------------------------------------------ switching off, newer versions
+script = col.get_config("cardStateCustomizer")
+col.set_config("cardStateCustomizer", script + "// mine")
+ops.save_settings(col, dict(ops.get_config(col), enabled=False))
+check(col.get_config("cardStateCustomizer") == "// mine", "switching off in the settings stops the script")
+ops.save_settings(col, dict(ops.get_config(col), enabled=True))
+check(col.get_config("cardStateCustomizer") == script + "// mine" and not ops.newer_elsewhere(col), "and on again")
+line = ops.VERSION_LINE + str(ops.SCRIPT_VERSION)
+check(script.count(line) == 1, "the script carries its version")
+col.set_config("cardStateCustomizer", script.replace(line, ops.VERSION_LINE + str(ops.SCRIPT_VERSION + 1)))
+check(ops.newer_elsewhere(col), "a newer script is recognised")
+ops.pause(col)
+check(not ops.newer_elsewhere(col) and not ops.installed_in_collection(col), "pausing works with it")
+for key in ("scriptVersion", "schemaVersion"):  # paused by a newer version: only the settings tell
+    col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), **{key: 99}))
+    check(ops.newer_elsewhere(col), f"newer {key} recognised")
+    col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), **{key: 1}))
+print("switching off, newer versions OK")
+
+# ------------------------------------------------------------------ "Ignore cards reviewed before"
+col = new_col()
+col.set_config("fsrs", True)
+plain, dated = 1, col.decks.id("Dated")
+conf = col.decks.get_config(col.decks.add_config_returning_id("dated"))
+cutoff_days = 100
+conf["ignoreRevlogsBeforeDate"] = time.strftime("%Y-%m-%d", time.gmtime(time.time() - cutoff_days * 86400))
+col.decks.update_config(conf)
+deck = col.decks.get(dated)
+deck["conf"] = conf["id"]
+col.decks.save(deck)
+rng, kinds = random.Random(4), collections.Counter()
+for case in range(150):
+    # answers around the date; now and then a reset, a manual entry, cramming or relearning
+    times = sorted((rng.uniform(1, 200) for _ in range(rng.randint(1, 8))), reverse=True)
+    learned = rng.random() < 0.8
+    rows, answers = [], []
+    for k, t in enumerate(times):
+        kind, factor, rating = rng.choice([(1, 2500)] * 6 + [(0, 0)] * (2 if learned else 0) + [(2, 2500), (3, 2500), (3, 0), (4, 0), (4, 2500)]) + (rng.randint(1, 4),)
+        if k == 0 and learned:
+            kind, factor = 0, 0
+        rows.append((kind, factor))
+        answers.append((t, 0 if kind == 4 else rating))
+    a = review_card(col, dated, answers, ivl=rng.choice([1, 9, 40]), rows=rows)
+    mine = ops._histories_for(col, [a]).get(a)
+    anki = col.compute_memory_state(a)
+    check((mine is None) == (anki.stability is None), f"case {case}: usable history {mine} {anki}")
+    if mine is None:
+        kinds["none"] += 1
+        continue
+    # Anki must get the same memory from only the rows we selected, without the date
+    keep = {rid for rid, _ in mine["revs"]}
+    b = add_card(col, plain, f"copy {case}")
+    for r in col.db.all("select * from revlog where cid = ? order by id", a):
+        if r[0] in keep:
+            rid = r[0] + 1
+            while col.db.scalar("select 1 from revlog where id = ?", rid):
+                rid += 1
+            r = [rid, b, *r[2:]]
+            if not mine["complete"] and r[8] == 0:
+                r[8] = 1  # a learning entry would make the copy's history complete
+            col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)", *r)
+    c, src = col.get_card(b), col.get_card(a)
+    c.type, c.queue, c.ivl, c.due, c.factor = 2, 2, src.ivl, src.due, src.factor
+    col.update_card(c)
+    copy = col.compute_memory_state(b)
+    check(abs(copy.stability - anki.stability) < 1e-3 * anki.stability, f"case {case}: same reviews as Anki {rows} {answers}")
+    kinds["complete" if mine["complete"] else "from the date"] += 1
+check(min(kinds.values()) > 10, f"all kinds of history covered: {kinds}")
+snap = ops.cards_to_repair(col, None)[2]
+conf["ignoreRevlogsBeforeDate"] = ""
+col.decks.update_config(conf)
+_, edited, snap = ops.cards_to_repair(col, snap)
+check(edited == set(col.db.list("select id from cards where did = ? and type != 0", dated)), "changing the date updates that deck's cards")
+check(not ops.cards_to_repair(col, snap)[1], "once")
+print(f"“Ignore cards reviewed before” like Anki OK {dict(kinds)}")
 
 # ------------------------------------------------------------------ version 1 upgrade
 col = new_col()

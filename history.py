@@ -8,27 +8,30 @@ Anki's own FSRS uses:
   reset (manual entry with factor 0) cuts the history;
 - the history starts at the last group of learning entries; with no learning
   entry the history is incomplete and starts from the first graded review with
-  an interval of a day or more, converted to a starting state.
+  an interval of a day or more, converted to a starting state;
+- "Ignore cards reviewed before" (a date in the preset): a card learned before it
+  counts as incomplete and starts from its first such review after the date.
 """
 
 LEARN, REVIEW, RELEARN, FILTERED, MANUAL, RESCHEDULED = range(6)
 MS_PER_DAY = 86_400_000
 
 
-def _select(entries):
+def _select(entries, ignore_before=0):
     """entries: [(id_ms, ease, type, ivl, factor)] oldest first.
 
     Returns (graded entries to use, complete) or None if nothing usable.
     """
-    entries = [e for e in entries if not (e[2] == FILTERED and e[4] == 0)]
     first_learn = None
     first_graded_interday = None
     complete = False
     for idx in range(len(entries) - 1, -1, -1):
         rid, ease, rtype, ivl, factor = entries[idx]
+        if rtype == FILTERED and factor == 0:  # cramming
+            continue
         graded = ease > 0
         interday = ivl >= 1 or ivl <= -86400
-        if graded and interday:
+        if graded and interday and rid > ignore_before:
             first_graded_interday = idx
         if graded and rtype == LEARN:
             first_learn = idx
@@ -44,6 +47,8 @@ def _select(entries):
                 return None
         elif first_learn is not None:
             break
+    if first_learn is not None and entries[first_learn][0] < ignore_before and first_learn < len(entries) - 1:
+        first_learn = None  # learned before the date: start from the first review after it
     if first_learn is not None:
         start = first_learn
     elif first_graded_interday is not None:
@@ -51,23 +56,26 @@ def _select(entries):
         complete = False
     else:
         return None
-    graded = [e for e in entries[start:] if e[1] > 0 and e[2] <= FILTERED]
+    graded = [e for e in entries[start:] if e[1] > 0 and not (e[2] == FILTERED and e[4] == 0)]
     return (graded, complete) if graded else None
 
 
-def card_histories(rows):
+def card_histories(rows, ignore_before=None):
     """rows: (cid, id_ms, ease, type, ivl, lastIvl, factor) ordered by cid, id.
+    ignore_before: {cid: ms} for cards in presets with "Ignore cards reviewed before".
 
     Returns {cid: {"revs": [(id_ms, rating)], "complete": bool, "start_ivl": days}}.
     For an incomplete history the first review is turned into a starting state
     with 90% stability equal to the interval it set (like Anki's SM-2 conversion).
+    Only complete histories are used for training.
     """
+    ignore_before = ignore_before or {}
     per_card = {}
     for cid, rid, ease, rtype, ivl, _last_ivl, factor in rows:
         per_card.setdefault(cid, []).append((rid, ease, rtype, ivl, factor))
     out = {}
     for cid, entries in per_card.items():
-        sel = _select(entries)
+        sel = _select(entries, ignore_before.get(cid, 0))
         if sel is None:
             continue
         graded, complete = sel
@@ -79,13 +87,25 @@ def card_histories(rows):
     return out
 
 
+_starts = {}  # (parameters, interval) -> starting state; many cards share an interval
+
+
+def _start_state(fsrs7, w, ivl):
+    key = (tuple(w), ivl)
+    if key not in _starts:
+        if len(_starts) > 20000:
+            _starts.clear()
+        _starts[key] = fsrs7.from_s90(w, ivl, 5.0)
+    return _starts[key]
+
+
 def replay(fsrs7, w, hist):
     """Final (s, f, d) state for one history."""
     revs = hist["revs"]
     if hist["complete"]:
         st = fsrs7.init_state(w, revs[0][1])
     else:
-        st = fsrs7.from_s90(w, hist["start_ivl"], 5.0)
+        st = _start_state(fsrs7, w, hist["start_ivl"])
     last = revs[0][0]
     for rid, ease in revs[1:]:
         st = fsrs7.step(w, st, (rid - last) / MS_PER_DAY, ease)
