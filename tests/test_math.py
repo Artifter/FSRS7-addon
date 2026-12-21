@@ -57,15 +57,16 @@ for i in range(34):
     assert abs(fd-pg[i])<1e-3*max(map(abs,pg)),(i,fd,pg[i])
 print("schedule penalties match srs-benchmark's reference values")
 
-# whole training runs against the real fsrs-rs (one batch each, so its random batch order can't
-# matter). It trains in 32-bit floats, ours in 64-bit, hence the tolerance.
+# whole training runs against the real fsrs-rs, digit by digit (one batch each, so its random
+# batch order can't matter)
 for ds in json.load(open(os.path.join(HERE,"fsrs_rs_golden.json")))["datasets"]:
     gd=optimizer.build_dataset({i:{"revs":[tuple(x) for x in revs],"complete":True} for i,revs in enumerate(ds["cards"])})
     assert len(optimizer._batches(gd))==1
-    gw,_,gl,_=optimizer.optimize(gd,penalties=ds["penalties"]); rs=ds["params"]; moved=max(abs(a-b) for a,b in zip(rs,W))
-    off=max((abs(a-b),i) for i,(a,b) in enumerate(zip(gw,rs))); drs=abs(gl-optimizer.evaluate(rs,gd))
-    assert off[0]<0.01 and off[0]<moved/5 and drs<5e-5,(off,moved,drs)
-    print(f"trained like fsrs-rs (penalties {'on' if ds['penalties'] else 'off'}): largest parameter difference {off[0]:.4f} (w{off[1]}; training moved them by up to {moved:.3f}), log loss within {drs:.0e}")
+    gw=optimizer.optimize(gd,penalties=ds["penalties"])[0]
+    off,i=max((abs(a-b),i) for i,(a,b) in enumerate(zip(gw,ds["params"])))
+    assert off<1e-4,(i,gw[i],ds["params"][i])
+    print(f"training matches fsrs-rs (penalties {'on' if ds['penalties'] else 'off'}): all 34 parameters within {off:.0e}, "
+          f"training moved them by up to {max(abs(a-b) for a,b in zip(gw,W)):.2f}")
 
 # fsrs-rs FSRS-7 training pieces
 assert optimizer.recency_weight(0,100)==0.0667 and abs(optimizer.recency_weight(50,100)-(0.0667+0.9333*0.5**11.25))<1e-15
@@ -74,14 +75,15 @@ for t_,r_ in enumerate(rates):  # recursive form == closed form 0.5*lr0*(1+cos(p
     assert abs(r_-0.0118*(1+math.cos(math.pi*t_/40))/2)<1e-12,(t_,r_)
 bs=optimizer._batches(data)
 assert sorted(i for b,_ in bs for i in b)==list(range(len(data)))
-assert all(n<=512 or len(b)==1 for b,n in bs) and all(n==sum(len(data[i][0])-1 for i in b) for b,n in bs)
+assert all(n<=192 or len(b)==1 for b,n in bs) and all(n==sum(len(data[i][0])-1 for i in b) for b,n in bs)
 lens=[len(data[i][0]) for b,_ in bs for i in b]; assert lens==sorted(lens)
 print("recency weights, cosine schedule, batches match fsrs-rs's FSRS-7 training")
 
 t=time.time()
-w,lb,la,used=optimizer.optimize(data)
+seen=[]; w,lb,la,used=optimizer.optimize(data,progress=lambda k,total: seen.append((k,total)))
+assert len(bs)*9>400 and seen[-1]==(400,400),seen[-1]  # stops after 400 steps
 assert used and la<lb,(lb,la)
-dt=time.time()-t; print(f"optimize: {dt:.1f}s ({dt/n/9*1e6:.0f} us per review and epoch)  logloss default={lb:.4f} fitted={la:.4f} true={optimizer.evaluate(true,data):.4f} used={used}")
+dt=time.time()-t; print(f"optimize: {dt:.1f}s  logloss default={lb:.4f} fitted={la:.4f} true={optimizer.evaluate(true,data):.4f} used={used}")
 
 # very long histories: items beyond 1024 reviews are left out, as in fsrs-rs
 long={1:{"complete":True,"revs":[(base+i*86400000,3) for i in range(1500)]}}

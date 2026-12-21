@@ -120,3 +120,16 @@ console.log('Anki memory state untouched in every case: OK');
   }
   console.log('stored values that are not positive numbers -> treated as no stored state: OK');
 }
+// Anki only accepts whole days and seconds. A fractional setting used to reach the
+// states, and Anki then silently used its own intervals for the card.
+{
+  const t = Math.floor(Date.now()/1000) - 40*86400, cd = {s7:80,f7:900,d7:4,t7:t};
+  const whole = n => { const x = n.review ? n.review.scheduledDays : (n.learning || n.relearning.learning).scheduledSecs; if (!Number.isInteger(x) || x < 1) throw new Error('not whole: ' + JSON.stringify(n)); return x; };
+  for (const extra of [{maxInterval:30.5}, {maxInterval:0.4}, {minLearningSecs:90.5}, {maxInterval:30.5, fuzz:false}])
+    for (const [cur, stored] of [[rv(40), cd], [{new:{position:1}}, {}]]) {
+      const r = run(cur, [cur.new ? lrn : relrn, rv(40), rv(50), rv(60)], stored, extra);
+      const got = ['again','hard','good','easy'].map(k => whole(r.states[k].normal));
+      if (extra.maxInterval === 30.5 && !cur.new && got.slice(1).some(x => x > 30)) throw new Error('over the maximum: ' + got);
+    }
+  console.log('fractional maxInterval / minLearningSecs -> whole days and seconds: OK');
+}

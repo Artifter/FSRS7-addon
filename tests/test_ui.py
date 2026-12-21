@@ -247,7 +247,7 @@ ops.install(col, dict(ops.get_config(col), params=current))
 good_cfg = ops.get_config(col)
 assert ops.validate(good_cfg) is None
 for bad in ({"retention": "high"}, {"retention": float("nan")}, {"maxInterval": 0}, {"maxInterval": "x"},
-            {"minLearningSecs": 86400}, {"fuzz": "yes"}, {"decks": {}}, {"decks": [{"deck": ""}]},
+            {"maxInterval": 30.5}, {"minLearningSecs": 60.5}, {"optimizerEpochs": 2.5}, {"minLearningSecs": 86400}, {"fuzz": "yes"}, {"decks": {}}, {"decks": [{"deck": ""}]},
             {"decks": [{"deck": "A", "retention": 2}]}, {"params": [0.1] * 33},
             {"params": [float("inf")] + [0.1] * 33}, {"optimizerEpochs": 0}):
     assert ops.validate(dict(good_cfg, **bad)) is not None, bad
@@ -280,4 +280,6 @@ for before, after in ((5, 9), (3, 3)):
 for before, after in ((200000, 1000000), (50000, 50000)):  # same for the review limit
     col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=3, optimizerMaxReviews=before))
     assert ops.migrate(col) is False and ops.get_config(col)["optimizerMaxReviews"] == after
+col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=4, maxInterval=30.5))  # was accepted before
+assert ops.migrate(col) is False and ops.get_config(col)["maxInterval"] == 30 and ops.validate(ops.get_config(col)) is None
 print("UI OK")

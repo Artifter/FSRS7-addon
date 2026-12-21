@@ -345,6 +345,47 @@ c = answer(col, cid, CardAnswer.AGAIN)
 check(c.type == 3 and 500 < secs_until_due(c) < 1000, "Anki steps: lapse -> Anki's 10 min relearning step")
 print("learning and relearning steps (FSRS-7 and Anki modes) OK")
 
+# ------------------------------------------------------------------ which Deck Options apply
+col = new_col()
+col.set_config("fsrs", True)
+strict = no_steps_deck(col)  # its own preset
+c = col.decks.config_dict_for_deck_id(strict)
+c["desiredRetention"] = 0.75
+c["rev"].update({"maxIvl": 5, "ivlFct": 0.5, "hardFactor": 1.0, "ease4": 1.0})
+c["new"].update({"ints": [2, 3, 7], "perDay": 1})
+c["lapse"].update({"minInt": 3, "mult": 0.5, "leechFails": 2, "leechAction": 0})
+c["easyDaysPercentages"] = [0.0] * 7
+col.decks.update_config(c)
+ops.install(col, dict(ops.DEFAULT_CONFIG, fuzz=False))
+ivls = {}
+for deck in (1, strict):
+    cid = add_card(col, deck, f"options {deck}")
+    ivls[deck] = [answer(col, cid, CardAnswer.EASY).ivl]
+    for gap in (50, 400):
+        age(col, cid, gap * 86400)
+        ivls[deck].append(answer(col, cid, CardAnswer.GOOD).ivl)
+check(ivls[1] == ivls[strict] and min(ivls[strict]) > 5,
+      f"FSRS-7 ignores the preset's retention, maximum interval and modifiers: {ivls}")
+leech = add_card(col, strict, "leech")
+answer(col, leech, CardAnswer.EASY)
+for _ in range(2):  # the preset's leech threshold and action still apply
+    age(col, leech, 60 * 86400)
+    c = col.get_card(leech)
+    check(c.queue != -1, "not a leech yet")
+    c.type, c.queue, c.ivl, c.due = 2, 2, 60, col.sched.today  # a review card again
+    col.update_card(c)
+    answer(col, leech, CardAnswer.AGAIN)
+check(col.get_card(leech).queue == -1 and col.get_card(leech).lapses == 2, "leech suspended after 2 lapses")
+for i in range(3):
+    add_card(col, strict, f"limit {i}")
+col.decks.select(strict)
+check(col.sched.counts()[0] <= 1, f"the preset's new cards/day limit applies: {col.sched.counts()}")
+# a cap that isn't whole (an older settings version allowed it): Anki accepts the answer, capped
+ops.install(col, dict(ops.DEFAULT_CONFIG, maxInterval=30.5))
+capped = add_card(col, 1, "capped")
+check(answer(col, capped, CardAnswer.EASY).ivl == 30, f"fractional maximum interval: {col.get_card(capped).ivl}")
+print("Deck Options: which apply, which don't OK")
+
 # ------------------------------------------------------------------ version 1 upgrade
 col = new_col()
 col.set_config("fsrs", True)

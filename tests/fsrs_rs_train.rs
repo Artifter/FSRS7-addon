@@ -1,6 +1,13 @@
-// Made tests/fsrs_rs_golden.json: put this in fsrs-rs's examples/ (rev 9fb0392) and run
+// Made tests/fsrs_rs_golden.json: put this in fsrs-rs's examples/ (rev e289a7a) and run
 //   cargo run --release --example train_csv FILE.csv [penalties]
 // with lines "card_id,review_ms,days_since_previous,rating", each card's reviews in order.
+//
+// fsrs-rs normally trains with a 32-bit SIMD kernel, whose rounding can shift single parameters
+// noticeably on small datasets. The fixture uses its own 64-bit reference gradient instead, so the
+// add-on's training can be compared digit by digit: in src/training.rs, skip the
+// `train_fsrs7_windowed` shortcut in `train` and make `WindowedFSRSBatch::grad` return
+// `crate::analytic_v7::windowed_loss_and_grad(w, &self.t_historys, &self.r_historys, &self.labels,
+// &weights, self.seq_len, self.batch_size).1`.
 use fsrs::{ComputeParametersInput, ComputeParametersVersion, FSRSItem, FSRSReview, compute_parameters};
 fn main() {
     let path = std::env::args().nth(1).unwrap();

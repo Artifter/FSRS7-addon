@@ -31,7 +31,7 @@ more accurate. Lower log loss and RMSE are better, higher AUC is better:
 | Reviews predicted | Model | Log loss | RMSE (bins) | AUC |
 |---|---|---|---|---|
 | **All, same-day included** (519 million) | FSRS-6 | 0.3842 | 0.0985 | 0.6830 |
-| | FSRS-7, trained as in this add-on | **0.3188** | **0.0586** | **0.7506** |
+| | FSRS-7 with recency weights and schedule penalties | **0.3188** | **0.0586** | **0.7506** |
 | **Next day or later** (350 million) | FSRS-6 as Anki trains it | 0.3443 | 0.0635 | 0.7074 |
 | | FSRS-7 with recency weights | **0.3370** | **0.0593** | **0.7220** |
 
@@ -39,7 +39,10 @@ So long intervals get somewhat better, and same-day predictions get much better.
 FSRS-6 was never meant to predict same-day recall: there it does no better than
 always guessing your average (log loss 0.3816). FSRS-7's default parameters are
 already good, but the figures above are for parameters fitted to each user, so run
-**Optimize parameters**. (Figures from the benchmark's README, November 2026.)
+**Optimize parameters**. (Figures from the benchmark's README, November 2026. This
+add-on uses the same model with fsrs-rs's newer, shorter training from December;
+its authors measured nearly the same accuracy: mean log loss 0.3013 instead of
+0.3016 on 100 collections, slightly worse on the very largest.)
 
 ### How it models same-day reviews
 A card has two memory strengths instead of one:
@@ -115,6 +118,11 @@ The formulas are in the
    intervals right away.
 4. **Sync.** Other devices pick everything up on their next sync.
 
+**Set your desired retention and maximum interval in the add-on, not in Deck
+Options.** Anki's own values don't apply to answers scheduled by FSRS-7 (see
+[Deck Options: what still applies](#deck-options-what-still-applies)). The
+defaults are 90% and 36,500 days (100 years).
+
 Settings (Tools › FSRS-7 Sync › Settings…): desired retention, maximum interval,
 fuzz, FSRS-7 learning steps on/off, minimum learning delay, and per-deck
 overrides (`{"deck": "Japanese", "retention": 0.85, "params": [...]}`; subdecks
@@ -142,6 +150,29 @@ Edit › Undo step.
 FSRS-7 values are shown by the add-on itself: right-click a card in the reviewer
 or browser › **FSRS-7 card info**, and the browser columns *FSRS-7 Stability /
 Difficulty / Retrievability*. Anki's own Card Info keeps showing Anki's values.
+
+## Deck Options: what still applies
+FSRS-7 decides when a card comes back, so the options that would shape that
+interval have no effect on your answers while it is on:
+
+| Deck Options setting | With FSRS-7 on | Use instead (add-on settings) |
+|---|---|---|
+| Desired retention | **ignored** | `retention`, also per deck |
+| Maximum interval | **ignored** | `maxInterval` (whole days, for all decks) |
+| FSRS parameters | ignored | `params`, set by *Optimize parameters…* |
+| Learning steps, relearning steps | ignored, unless `fsrsLearningSteps` is `false` | `minLearningSecs` for the shortest delay |
+| Graduating, easy and minimum interval | ignored | none |
+| Starting ease, easy bonus, hard/new interval, interval modifier | ignored | none |
+| Easy Days, load balancer | ignored | none in this add-on ([FSRS Helper](#using-it-with-fsrs-helper) has its own) |
+| New cards/day, reviews/day, card order, burying | apply as usual | |
+| Leech threshold and action, timers, audio | apply as usual | |
+
+This holds for every deck and preset. To leave some decks to Anki entirely, list
+the ones you want on FSRS-7 under `decks` and set `onlyListedDecks` to `true`.
+
+**Avoid "Reschedule cards on change"** in Deck Options while FSRS-7 is on. That is
+Anki's own FSRS-6 rescheduling, and it moves your cards to FSRS-6 due dates. If it
+happens, run *Rebuild memory states from history…* with the due-date box ticked.
 
 ## Removing the add-on / going back to FSRS-6
 1. Tools › FSRS-7 Sync › **Remove FSRS-7 from collection…** This deletes the
@@ -185,8 +216,17 @@ On every answer to a new, learning or relearning card, and on Again for a review
 card, FSRS-7 works out when recall drops to your desired retention:
 - under a day: the card stays in (or goes to) learning/relearning, due after
   that delay (at least `minLearningSecs`, default 60 s). Anki adds its usual
-  small random jitter;
-- a day or more: the card becomes a review card with that interval (fuzzed).
+  small random jitter. A delay that runs past Anki's next day start (4 am by
+  default) becomes "the next day", as with any learning step;
+- a day or more: the card becomes a review card. Anki stores review intervals in
+  whole days, so 25 and 35 hours both become 1 day; from 2.5 days they are fuzzed.
+
+The switch at one day doesn't make due times jump: a 23-hour delay and a 1-day
+interval both come due when Anki's next day starts. What changes is how Anki
+counts the card. Again on a review card is a lapse and can make it a leech; Again
+on a learning card isn't. Anki's built-in FSRS switches at half a day instead. That
+would hold a 14-hour delay back until the next morning even when it fits into the
+same day, so this add-on keeps one day.
 
 So the delays follow your answers and the time that actually passed. With the
 default parameters, Again on a new card comes back after about a minute, Good a
@@ -272,21 +312,22 @@ as without this add-on.
 - If the custom scheduling field also holds other code that sets intervals (for
   example the old FSRS4Anki scheduler), the add-on warns once. That code runs
   after FSRS-7 on every device and would override it.
-- The optimizer follows fsrs-rs's FSRS-7 training step by step: every review
+- The optimizer follows fsrs-rs's current FSRS-7 training step by step (settings of
+  13 December 2026; the Anki fork still pins the November version): every review
   after a card's first is an item (same-day ones included, no outlier filter),
-  FSRS-7's recency weights `0.0667 + 0.9333·(i/n)^11.25`, no pre-training,
-  9 epochs over batches of whole cards (up to 512 predictions), summed weighted
-  log loss plus the L2 pull toward the defaults, Adam with a cosine-annealed
-  learning rate from 0.0118, fsrs-rs's parameter bounds, exact gradients. If the
-  new parameters don't predict your reviews better than the current ones, it asks
-  before using them.
+  recency weights `0.0667 + 0.9333·(i/n)^11.25`, no pre-training, batches of whole
+  cards (up to 192 predictions), at most 400 steps or 9 passes, NAdam with a
+  cosine-annealed learning rate from 0.024, a decoupled pull toward the defaults,
+  fsrs-rs's parameter bounds. With identical batches it reproduces fsrs-rs's
+  parameters to 4 decimals. If the new parameters don't predict your reviews better
+  than the current ones, it asks before using them.
 - `optimizerSchedulingPenalties` (on by default, as in the Anki fork) steers the
   optimizer away from parameters that give very short same-day intervals at high
   retention, or sudden huge jumps between intervals. It costs a little accuracy.
 - The optimizer is pure Python, because Anki ships no numpy, but it computes all 34
-  derivatives in one backward pass: about 8 µs per review and epoch, so 100,000
-  reviews take 5–10 seconds. Above `optimizerMaxReviews` (1,000,000 by default) it
-  uses a random sample of cards.
+  derivatives in one backward pass. 100,000 reviews take about 2 seconds, a million
+  about 20. Above `optimizerMaxReviews` (1,000,000 by default) it uses a random
+  sample of cards.
 - Review history is read with the same rules as Anki's FSRS (resets, cramming,
   set-due-date entries, incomplete histories).
 - `fsrs7_core.js` / `fsrs7.py` are 1:1 ports of fsrs-rs `src/model_v7.rs`
@@ -324,3 +365,9 @@ as without this add-on.
   own Reschedule, auto reschedule after sync, Disperse siblings, Clear custom
   data and Remedy SQL on a collection with months of history, with FSRS-7 on and
   paused.
+
+## Credits
+FSRS-7 and its reference implementation are by
+[Open Spaced Repetition](https://github.com/open-spaced-repetition). The maths and
+the optimizer are ports of [fsrs-rs](https://github.com/open-spaced-repetition/fsrs-rs)
+(BSD 3-Clause, see `THIRD-PARTY.txt`).

@@ -1,21 +1,23 @@
 """FSRS-7 parameter optimizer in pure Python, following fsrs-rs's FSRS-7 training
-(src/training.rs, training_v7.rs at the revision JSchoreels/anki pins):
+(src/training.rs, training_v7.rs as of e289a7a, with the settings introduced in
+d069258 on 13 December 2026):
 
 - every review after a card's first is a training item (same-day ones included),
   no outlier filter, at most 1024 reviews of history per item;
 - items are weighted by recency in review-time order:
   0.0667 + 0.9333 * (i / n) ** 11.25 (0-based i, n items);
 - no pre-training: it starts from the default parameters;
-- batches: whole cards sorted by length, up to 512 predictions each, in a
-  shuffled order every epoch; 9 epochs;
-- per batch: the summed weighted binary cross-entropy plus an L2 pull toward
-  the starting parameters, scaled by fsrs-rs's PARAMS_STDDEV, weight 0.3333 and
-  batch size / dataset size;
-- the schedule penalties below, also scaled by batch size / dataset size;
-- Adam (betas 0.7/0.98) with a cosine-annealed learning rate from 0.0118 over
-  all steps; parameters clipped to fsrs-rs's bounds after every step;
-- the result is kept only if its log loss, as fsrs-rs's `evaluate` reports it
-  (recency weights 0.25 + 0.75 * x ** 3), beats the current parameters'.
+- batches: whole cards sorted by length, up to 192 predictions each, in a
+  shuffled order every pass;
+- at most 400 steps (one per batch) and at most 9 passes, whichever ends first;
+- per batch: the summed weighted binary cross-entropy, plus the schedule
+  penalties below scaled by batch size / dataset size;
+- NAdam (betas 0.7/0.98) with a cosine-annealed learning rate from 0.024 over
+  all steps, and a decoupled pull toward the starting parameters (weight decay
+  0.0008 / PARAMS_STDDEV ** 2); parameters clipped to fsrs-rs's bounds after
+  every step;
+- the result is judged by its log loss as fsrs-rs's `evaluate` reports it
+  (recency weights 0.25 + 0.75 * x ** 3).
 
 The random batch order differs from fsrs-rs's, so with more than one batch the
 results are close but not identical.
@@ -26,8 +28,8 @@ import random
 from . import fsrs7
 
 MS_PER_DAY = 86_400_000
-L2_WEIGHT = 0.3333
-LR = 0.0118
+LR = 0.024
+WEIGHT_DECAY = 8e-4
 BETA1, BETA2, EPS = 0.70, 0.98, 1e-8
 PARAMS_STDDEV = [
     9999.0, 9999.0, 9999.0, 9999.0, 0.523, 0.2528, 0.4329, 0.2966, 0.2139, 0.2889, 0.1862, 0.175,
@@ -36,7 +38,8 @@ PARAMS_STDDEV = [
 ]
 INIT_S_MAX = 100.0
 EPOCHS = 9
-BATCH_ITEMS = 512
+MAX_STEPS = 400
+BATCH_ITEMS = 192
 MAX_SEQ_LEN = 1024
 
 
@@ -600,8 +603,8 @@ class _CosineLR:
         return self.lr
 
 
-def optimize(data, start=None, epochs=EPOCHS, batch_items=BATCH_ITEMS, progress=None, seed=42,
-             penalties=True):
+def optimize(data, start=None, epochs=EPOCHS, batch_items=BATCH_ITEMS, max_steps=MAX_STEPS,
+             progress=None, seed=42, penalties=True):
     """Returns (new params, log loss of `start`, log loss of the new, whether it is lower)."""
     if not data:
         raise ValueError("not enough review history to optimize")
@@ -610,43 +613,40 @@ def optimize(data, start=None, epochs=EPOCHS, batch_items=BATCH_ITEMS, progress=
 
     w = list(fsrs7.DEFAULT_PARAMETERS)  # FSRS-7 has no pre-training
     anchor = list(w)
+    decay = [WEIGHT_DECAY / sd ** 2 for sd in PARAMS_STDDEV]
     total_items = sum(len(c[0]) - 1 for c in data)
     batches = _batches(data, batch_items)
-    schedule = _CosineLR(len(batches) * epochs, LR)
+    steps = min(max_steps, len(batches) * epochs)
+    schedule = _CosineLR(steps, LR)
     m = [0.0] * 34
     v = [0.0] * 34
-    t_step = 0
     rng = random.Random(seed)
     order = list(range(len(batches)))
-    done_items, all_items = 0, total_items * epochs
+    queue = []
 
-    for _ in range(epochs):
-        rng.shuffle(order)
-        for b in order:
-            members, n = batches[b]
-            _, grad = batch_loss_grad(w, [data[i] for i in members])
-            scale = L2_WEIGHT * n / total_items
-            for i in range(34):
-                grad[i] += 2 * (w[i] - anchor[i]) / PARAMS_STDDEV[i] ** 2 * scale
-            if penalties:
-                value, penalty_grad = schedule_penalty(w)
-                if math.isfinite(value):
-                    for i in range(34):
-                        if math.isfinite(penalty_grad[i]):
-                            grad[i] += penalty_grad[i] * n / total_items
-            lr = schedule.step()
-            t_step += 1
-            for i in range(34):
-                g = grad[i] if math.isfinite(grad[i]) else 0.0
-                m[i] = BETA1 * m[i] + (1 - BETA1) * g
-                v[i] = BETA2 * v[i] + (1 - BETA2) * g * g
-                mh = m[i] / (1 - BETA1 ** t_step)
-                vh = v[i] / (1 - BETA2 ** t_step)
-                w[i] -= lr * mh / (math.sqrt(vh) + EPS)
-            w = clip(w)
-            done_items += n
-            if progress and progress(done_items, all_items) is False:
-                raise Cancelled()
+    for t in range(1, steps + 1):
+        if not queue:  # a new pass over the data
+            rng.shuffle(order)
+            queue = order[::-1]
+        members, n = batches[queue.pop()]
+        _, grad = batch_loss_grad(w, [data[i] for i in members])
+        if penalties:
+            value, penalty_grad = schedule_penalty(w)
+            if math.isfinite(value):
+                for i in range(34):
+                    if math.isfinite(penalty_grad[i]):
+                        grad[i] += penalty_grad[i] * n / total_items
+        lr = schedule.step()
+        for i in range(34):  # NAdam: the momentum looks one step ahead
+            g = grad[i] if math.isfinite(grad[i]) else 0.0
+            m[i] = BETA1 * m[i] + (1 - BETA1) * g
+            v[i] = BETA2 * v[i] + (1 - BETA2) * g * g
+            momentum = m[i] / (1 - BETA1 ** (t + 1)) * BETA1 + g * (1 - BETA1) / (1 - BETA1 ** t)
+            w[i] -= (lr * momentum / (math.sqrt(v[i] / (1 - BETA2 ** t)) + EPS)
+                     + lr * decay[i] * (w[i] - anchor[i]))
+        w = clip(w)
+        if progress and progress(t, steps) is False:
+            raise Cancelled()
 
     w = [round(x, 4) for x in w]
     loss_after = evaluate(w, data)

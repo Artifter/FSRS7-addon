@@ -43,8 +43,10 @@ function fsrs7Schedule() {
   // number or string elsewhere. Mixing a BigInt with numbers throws, so take
   // its last digits as a plain number.
   var seed = ctx.seed === undefined || ctx.seed === null ? 0 : Number(String(ctx.seed).slice(-9)) || 0;
-  var maxIvl = C.maxInterval || 36500;
-  var minSecs = C.minLearningSecs || 60;
+  // Anki only accepts whole days and seconds: with a fraction it would drop
+  // everything this script did and use its own intervals, without a message.
+  var maxIvl = Math.max(1, Math.floor(C.maxInterval || 36500));
+  var minSecs = Math.max(1, Math.ceil(C.minLearningSecs || 60));
 
   // ----- access to the "normal" part of a state, also inside filtered decks
   function holder(s) {

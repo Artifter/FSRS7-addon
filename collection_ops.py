@@ -27,7 +27,7 @@ SCRIPT_KEY = "cardStateCustomizer"
 BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
 END = "// ==== END FSRS7-SYNC ===="
 CD_KEYS = ("s7", "f7", "d7", "t7")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MS_PER_DAY = 86_400_000
 QUEUE_REVIEW = 2
 TYPE_REVIEW = 2
@@ -48,10 +48,10 @@ DEFAULT_CONFIG = {
     "onlyListedDecks": False,
     # e.g. [{"deck": "Japanese", "retention": 0.85, "params": [34 numbers]}]
     "decks": [],
-    "optimizerEpochs": 9,  # fsrs-rs's FSRS-7 default
+    "optimizerEpochs": 9,  # passes over the data at most; the optimizer also stops after 400 steps
     # Avoid parameters that give tiny same-day intervals or huge interval jumps.
     "optimizerSchedulingPenalties": True,
-    "optimizerMaxReviews": 1000000,  # about a minute; larger collections use a random sample of cards
+    "optimizerMaxReviews": 1000000,  # larger collections use a random sample of cards
 }
 
 
@@ -72,6 +72,10 @@ def _num(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def _whole(x):
+    return _num(x) and x == int(x)
+
+
 def validate(cfg):
     """None if the settings are usable, else a message saying what is wrong."""
     def ok_params(p):
@@ -84,17 +88,17 @@ def validate(cfg):
         return "params must be a list of exactly 34 numbers (FSRS-7)."
     if not ok_retention(cfg.get("retention")):
         return "retention must be a number between 0.5 and 0.99."
-    if not (_num(cfg.get("maxInterval")) and 1 <= cfg["maxInterval"] <= 36500):
-        return "maxInterval must be a number of days between 1 and 36500."
-    if not (_num(cfg.get("minLearningSecs")) and 1 <= cfg["minLearningSecs"] < 86400):
-        return "minLearningSecs must be a number of seconds between 1 and 86399."
+    if not (_whole(cfg.get("maxInterval")) and 1 <= cfg["maxInterval"] <= 36500):
+        return "maxInterval must be a whole number of days between 1 and 36500."
+    if not (_whole(cfg.get("minLearningSecs")) and 1 <= cfg["minLearningSecs"] < 86400):
+        return "minLearningSecs must be a whole number of seconds between 1 and 86399."
     for key in ("enabled", "fuzz", "fsrsLearningSteps", "onlyListedDecks",
                 "optimizerSchedulingPenalties"):
         if not isinstance(cfg.get(key), bool):
             return f"{key} must be true or false."
     for key in ("optimizerEpochs", "optimizerMaxReviews"):
-        if not (_num(cfg.get(key)) and cfg[key] >= 1):
-            return f"{key} must be a positive number."
+        if not (_whole(cfg.get(key)) and cfg[key] >= 1):
+            return f"{key} must be a whole number of 1 or more."
     if not isinstance(cfg.get("decks"), list):
         return 'decks must be a list, e.g. [{"deck": "Japanese", "retention": 0.85}].'
     for r in cfg["decks"]:
@@ -589,6 +593,10 @@ def migrate(col):
         cfg["optimizerEpochs"] = 9  # the old default; fsrs-rs trains FSRS-7 for 9 epochs
     if version < 4 and cfg.get("optimizerMaxReviews") == 200000:
         cfg["optimizerMaxReviews"] = DEFAULT_CONFIG["optimizerMaxReviews"]  # was low for speed
+    if version < 5:  # fractions were accepted, but Anki rejects intervals that aren't whole
+        for key in ("maxInterval", "minLearningSecs", "optimizerEpochs", "optimizerMaxReviews"):
+            if _num(cfg.get(key)):
+                cfg[key] = max(1, int(cfg[key]))
     cfg["schemaVersion"] = SCHEMA_VERSION
     col.set_config(CONFIG_KEY, cfg)
     if version < 2 and cfg.get("enabled"):
