@@ -22,6 +22,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 import types
 
 ADDON = os.path.abspath(sys.argv[1])
@@ -52,7 +53,13 @@ def check(cond, msg):
 
 
 def new_col():
-    return Collection(os.path.join(tempfile.mkdtemp(), "c.anki2"))
+    """An empty collection whose day has just begun, whatever the time is now:
+    learning delays that run into the next day are counted in days."""
+    path = os.path.join(tempfile.mkdtemp(), "c.anki2")
+    col = Collection(path)
+    col.set_config("rollover", time.localtime().tm_hour)
+    col.close()
+    return Collection(path)
 
 
 def add_card(col, deck_id, front, custom=None):

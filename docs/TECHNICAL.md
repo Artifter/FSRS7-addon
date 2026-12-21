@@ -105,7 +105,7 @@ add-on offers to restore the values Anki computes from your review history.
 
 ## Tests
 Most need `pip install anki` and node;
-the last five also need `aqt pyqt6 pyqt6-webengine` and
+the last six also need `aqt pyqt6 pyqt6-webengine` and
 `QT_QPA_PLATFORM=offscreen`.
 
 ```
@@ -120,5 +120,6 @@ python tests/test_sync_settings.py .   # settings on several devices and a phone
 python tests/test_ui.py .              # menus, dialogs, automatic upkeep
 python tests/test_real_anki.py .       # the real Anki app and its reviewer
 python tests/test_real_sync.py .       # the real app and its sync at startup
+python tests/test_real_dialogs.py .    # messages after an operation in the real app
 python tests/test_helper_compat.py . HELPER_DIR   # FSRS Helper's own code
 ```

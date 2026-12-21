@@ -11,19 +11,39 @@ import hashlib
 import os
 import time
 
-from aqt import gui_hooks, mw
+from aqt import gui_hooks, mw, utils
 from aqt.operations import CollectionOp, QueryOp
 from aqt.qt import (
     QTimer,
     QAction, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QMenu, QVBoxLayout,
 )
-from aqt.utils import askUser, showInfo, showWarning, tooltip
 
 from . import collection_ops as ops
 from . import helper_compat, log_snapshot, optimizer, settings_record
 from .settings_dialog import SettingsDialog
 
 ADDON_MODULE = __name__
+
+
+# Messages must name their parent window. Without one, Anki attaches them to the
+# active window, which right after an operation can be its progress window. Anki
+# (24.11+) deletes that window up to half a second later, together with everything
+# attached to it, and deleting an open message crashes Anki.
+
+def askUser(text, parent=None, **kwargs):
+    return utils.askUser(text, parent=parent or mw, **kwargs)
+
+
+def showInfo(text, parent=None, **kwargs):
+    return utils.showInfo(text, parent=parent or mw, **kwargs)
+
+
+def showWarning(text, parent=None, **kwargs):
+    return utils.showWarning(text, parent=parent or mw, **kwargs)
+
+
+def tooltip(text, parent=None, **kwargs):
+    return utils.tooltip(text, parent=parent or mw, **kwargs)
 
 
 def addon_id():
@@ -331,11 +351,11 @@ def wrap_toggle_enabled():
 
 # ---------------------------------------------------------------- card info & browser
 
-def show_card_info(card):
+def show_card_info(card, parent=None):
     info = ops.card_fsrs7_info(mw.col, card)
     if info is None:
         showInfo("This card has no FSRS-7 state yet (it gets one on its next answer, "
-                 "or run Tools › FSRS-7 Sync › Rebuild).")
+                 "or run Tools › FSRS-7 Sync › Rebuild).", parent=parent)
         return
     showInfo(
         "<b>FSRS-7</b><br>"
@@ -345,7 +365,7 @@ def show_card_info(card):
         f"Retrievability now: {info['retrievability'] * 100:.1f}%<br>"
         f"Interval at {info['retention']:.0%}: {info['interval']:.2f} days<br>"
         f"Last answer: {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['last_answer']))}",
-        textFormat="rich", title="FSRS-7 card info")
+        parent=parent, textFormat="rich", title="FSRS-7 card info")
 
 
 def on_reviewer_menu(reviewer, menu):
@@ -359,7 +379,7 @@ def on_browser_menu(browser, menu):
     if browser.card:
         a = menu.addAction("FSRS-7 card info")
         card = browser.card
-        a.triggered.connect(lambda: show_card_info(card))
+        a.triggered.connect(lambda: show_card_info(card, browser))
 
 
 COLUMNS = {
