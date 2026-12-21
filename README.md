@@ -7,6 +7,104 @@ desktop where you change settings needs the add-on. Everything it does can be
 taken out again without losing or changing any of your data (see
 [Removing the add-on](#removing-the-add-on--going-back-to-fsrs-6)).
 
+## Why FSRS-7
+FSRS predicts how likely you are to remember a card at any moment, and shows it
+when that chance falls to your desired retention. Every version up to FSRS-6
+counts time in **whole days**. FSRS-7 is the first to work with exact time, so one
+model covers everything from a minute to years. That matters most where memory
+changes fastest: on the day you learn or relearn a card.
+
+| | FSRS-6 | FSRS-7 |
+|---|---|---|
+| Time between reviews | whole days | exact, down to seconds |
+| Recall later the same day | treated as 100% | falls from the first minute |
+| Same-day answers | same effect after 1 minute or 8 hours | effect depends on the actual gap |
+| When to see a card again today | fixed steps you choose (`1m 10m`) | worked out from your memory of that card |
+| Memory of a card | one stability | a fast and a slow stability |
+| Forgetting curve | one shape per user (1 parameter) | shape changes with each card's state (11 parameters) |
+| Parameters | 21 | 34 |
+
+In the [srs-benchmark](https://github.com/open-spaced-repetition/srs-benchmark)
+(about 10,000 Anki users, predicting reviews the model hasn't seen), FSRS-7 is
+more accurate. Lower log loss and RMSE are better, higher AUC is better:
+
+| Reviews predicted | Model | Log loss | RMSE (bins) | AUC |
+|---|---|---|---|---|
+| **All, same-day included** (519 million) | FSRS-6 | 0.3842 | 0.0985 | 0.6830 |
+| | FSRS-7, trained as in this add-on | **0.3188** | **0.0586** | **0.7506** |
+| **Next day or later** (350 million) | FSRS-6 as Anki trains it | 0.3443 | 0.0635 | 0.7074 |
+| | FSRS-7 with recency weights | **0.3370** | **0.0593** | **0.7220** |
+
+So long intervals get somewhat better, and same-day predictions get much better.
+FSRS-6 was never meant to predict same-day recall: there it does no better than
+always guessing your average (log loss 0.3816). FSRS-7's default parameters are
+already good, but the figures above are for parameters fitted to each user, so run
+**Optimize parameters**. (Figures from the benchmark's README, November 2026.)
+
+### How it models same-day reviews
+A card has two memory strengths instead of one:
+
+- a **fast** one that jumps up with every success but whose memory drops steeply
+  within minutes to hours;
+- a **slow** one that builds up gradually and fades over days to years.
+
+Each has its own forgetting curve, and the predicted recall is a weighted average:
+
+```
+recall(t) = (W_fast · R_fast(t) + W_slow · R_slow(t)) / (W_fast + W_slow)
+```
+
+`t` is the exact time since your last answer, as a fraction of a day. By default
+`W_slow` grows as the slow memory gets stronger. A new card therefore follows the
+steep early drop, while a well-known card is almost pure long-term memory. This
+gives the typical shape of real forgetting, a fast drop and then a long flat
+tail, which is hard to fit with a single curve.
+
+Every answer updates both strengths, however soon it comes, and the update depends
+on how likely you were to remember at that moment. Recalling something you had
+almost forgotten strengthens it more than repeating it straight away. With the
+default parameters, for a new card answered **Again** and then **Good**:
+
+| Good comes after | Chance you'd remember | Next review (90% retention) |
+|---|---|---|
+| 1 minute | 78% | 27 minutes |
+| 10 minutes | 71% | 1.2 hours |
+| 1 hour | 66% | 2 hours |
+| 12 hours | 56% | 4 hours |
+
+FSRS-6 treats all four rows the same.
+
+### How it models learning a card for the first time
+There is no history yet, so the first answer picks the starting strengths. There
+is one learned value per button (the first four parameters), with the fast strength
+starting at 80% of the slow one, plus a starting difficulty. FSRS-6 fits these
+values in a separate step before the rest; FSRS-7 fits them together with all other
+parameters, same-day reviews included. With the default parameters:
+
+| First answer | Recall after 10 min | 4 hours | 1 day | 3 days | 90% is reached after |
+|---|---|---|---|---|---|
+| Again | 71% | 60% | 52% | 48% | a few seconds |
+| Hard | 95% | 92% | 89% | 85% | 14 hours |
+| Good | 97% | 95% | 94% | 91% | 4.8 days |
+| Easy | 99% | 98% | 98% | 97% | 54 days |
+
+From there the same formulas run on every further answer, so there is no separate
+"learning mode". This add-on uses that directly: while the next interval is under
+a day the card stays in learning, and once it reaches a day the card graduates.
+A new card you fail and then get right each time comes back after about
+
+> Again → 1 min → 27 min → 4 h → 1 day → 4 days
+
+You don't choose these steps. They follow from your parameters, your desired
+retention and the time that really passed. If you come back after three hours
+instead of 27 minutes, the next step takes that into account. See
+[Learning and relearning steps](#learning-and-relearning-steps) for the details
+and for how to keep Anki's own steps.
+
+The formulas are in the
+[FSRS wiki](https://github.com/open-spaced-repetition/awesome-fsrs/wiki/The-Algorithm);
+`fsrs7.py` is a readable implementation.
+
 ## Setup
 1. Build it with `./build.sh` and install `fsrs7_sync.ankiaddon` (double-click it,
    or Tools › Add-ons › Install from file).
@@ -179,19 +277,26 @@ as without this add-on.
   FSRS-7's recency weights `0.0667 + 0.9333·(i/n)^11.25`, no pre-training,
   9 epochs over batches of whole cards (up to 512 predictions), summed weighted
   log loss plus the L2 pull toward the defaults, Adam with a cosine-annealed
-  learning rate from 0.0118, fsrs-rs's parameter bounds, exact gradients.
-  Schedule penalties are off, as in the Anki fork. New parameters are kept only
-  if they beat the current ones. It runs in pure Python (Anki ships no numpy):
-  about 0.4 ms per review per epoch, so 100k reviews take roughly 6 minutes.
-  `optimizerEpochs` in Settings trades accuracy for speed.
+  learning rate from 0.0118, fsrs-rs's parameter bounds, exact gradients. If the
+  new parameters don't predict your reviews better than the current ones, it asks
+  before using them.
+- `optimizerSchedulingPenalties` (on by default, as in the Anki fork) steers the
+  optimizer away from parameters that give very short same-day intervals at high
+  retention, or sudden huge jumps between intervals. It costs a little accuracy.
+- The optimizer is pure Python, because Anki ships no numpy, but it computes all 34
+  derivatives in one backward pass: about 8 µs per review and epoch, so 100,000
+  reviews take 5–10 seconds. Above `optimizerMaxReviews` (1,000,000 by default) it
+  uses a random sample of cards.
 - Review history is read with the same rules as Anki's FSRS (resets, cramming,
   set-due-date entries, incomplete histories).
 - `fsrs7_core.js` / `fsrs7.py` are 1:1 ports of fsrs-rs `src/model_v7.rs`
   (rev 9fb03928, the revision JSchoreels/anki pins).
 
 ## Tests
-- `python tests/test_math.py .`: ports vs fsrs-rs reference values, dual-number
-  gradients vs finite differences, optimizer on synthetic data.
+- `python tests/test_math.py .`: ports vs fsrs-rs reference values; the optimizer's
+  gradient vs independently computed derivatives; schedule penalties vs
+  srs-benchmark's reference values; whole training runs vs parameters trained by the
+  real fsrs-rs (`fsrs_rs_golden.json`); optimizer on synthetic data.
 - `python tests/test_history.py .`: review-log rules match Anki's.
 - `python tests/test_real_anki.py .` (needs `pip install aqt pyqt6
   pyqt6-webengine`): starts the real Anki desktop app offscreen with a throwaway

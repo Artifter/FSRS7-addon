@@ -1,7 +1,7 @@
 """FSRS-7 maths in Python: a 1:1 port of fsrs-rs src/model_v7.rs (rev 9fb03928).
 
-The functions work on plain floats and on `Dual` numbers (forward-mode
-gradients), so the same code serves state replay and the optimizer.
+Used to replay review histories and to check the optimizer, whose gradient code
+(optimizer.batch_loss_grad) is the same model written out for speed.
 """
 import math
 
@@ -14,90 +14,11 @@ DEFAULT_PARAMETERS = [
 ]
 
 
-class Dual:
-    """Value plus gradient with respect to the 34 parameters."""
-    __slots__ = ("v", "g")
-
-    def __init__(self, v, g):
-        self.v, self.g = v, g
-
-    @staticmethod
-    def var(v, i):
-        g = [0.0] * N_PARAMS
-        g[i] = 1.0
-        return Dual(v, g)
-
-    def __add__(a, b):
-        if isinstance(b, Dual):
-            return Dual(a.v + b.v, [x + y for x, y in zip(a.g, b.g)])
-        return Dual(a.v + b, a.g)
-    __radd__ = __add__
-
-    def __neg__(a):
-        return Dual(-a.v, [-x for x in a.g])
-
-    def __sub__(a, b):
-        return a + (-b)
-
-    def __rsub__(a, b):
-        return (-a) + b
-
-    def __mul__(a, b):
-        if isinstance(b, Dual):
-            av, bv = a.v, b.v
-            return Dual(av * bv, [bv * x + av * y for x, y in zip(a.g, b.g)])
-        return Dual(a.v * b, [b * x for x in a.g])
-    __rmul__ = __mul__
-
-    def __truediv__(a, b):
-        if isinstance(b, Dual):
-            return a * b.recip()
-        return a * (1.0 / b)
-
-    def __rtruediv__(a, b):
-        return a.recip() * b
-
-    def recip(a):
-        r = 1.0 / a.v
-        k = -r * r
-        return Dual(r, [k * x for x in a.g])
-
-    def __pow__(a, b):
-        if isinstance(b, Dual):
-            return dexp(b * dlog(a))
-        r = a.v ** b
-        k = b * a.v ** (b - 1)
-        return Dual(r, [k * x for x in a.g])
-
-    def __rpow__(a, b):  # float ** Dual
-        return dexp(a * math.log(b))
-
-    def __lt__(a, b): return a.v < _v(b)
-    def __le__(a, b): return a.v <= _v(b)
-    def __gt__(a, b): return a.v > _v(b)
-    def __ge__(a, b): return a.v >= _v(b)
-    def __float__(a): return float(a.v)
-
-
-def _v(x):
-    return x.v if isinstance(x, Dual) else x
-
-
-def dexp(x):
-    if isinstance(x, Dual):
-        e = math.exp(x.v)
-        return Dual(e, [e * y for y in x.g])
-    return math.exp(x)
-
-
-def dlog(x):
-    if isinstance(x, Dual):
-        return Dual(math.log(x.v), [y / x.v for y in x.g])
-    return math.log(x)
+# tests/dual.py swaps these two for versions that also carry derivatives
+dexp, dlog = math.exp, math.log
 
 
 def _c(x, a, b):
-    # min/max keep the Dual (and its gradient) of whichever side wins
     return min(max(x, a), b)
 
 
@@ -162,7 +83,7 @@ def step(w, st, t, r):
 
 
 def interval(w, st, dr):
-    """Days until retrievability falls to dr (floats only)."""
+    """Days until retrievability falls to dr."""
     dr = _c(dr, 0.0001, 0.9999)
     lo, hi = 0.0, max(st[0], st[1], 1.0)
     while retrievability(w, hi, st) > dr and hi < S_MAX:

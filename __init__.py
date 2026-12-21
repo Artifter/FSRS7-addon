@@ -112,26 +112,35 @@ def on_optimize():
         n_items = sum(len(c[0]) - 1 for c in data)
         if n_items < 400:
             raise ValueError(f"Only {n_items} usable reviews; at least 400 are needed.")
-        t0 = time.time()
+        t0 = shown = time.time()
 
         def progress(done, total):
+            nonlocal shown
             if mw.progress.want_cancel():
                 return False
-            eta = (time.time() - t0) / max(done, 1) * (total - done)
+            now = time.time()
+            if now - shown < 0.25:
+                return True
+            shown = now
+            eta = (now - t0) / max(done, 1) * (total - done)
             mw.taskman.run_on_main(lambda: mw.progress.update(
                 label=f"Optimizing FSRS-7 on {n_items} reviews… about {int(eta)} s left",
                 value=done, max=total))
             return True
 
-        w, before, after, used = optimizer.optimize(
-            data, start=start, epochs=int(cfg["optimizerEpochs"]), progress=progress)
-        return w, before, after, used, n_items
+        w, before, after, better = optimizer.optimize(
+            data, start=start, epochs=int(cfg["optimizerEpochs"]), progress=progress,
+            penalties=cfg["optimizerSchedulingPenalties"])
+        return w, before, after, better, n_items
 
     def done(res):
-        w, before, after, used, n = res
-        if not used:
-            showInfo(f"Optimized on {n} reviews, but the result (log loss {after:.4f}) was not "
-                     f"better than the current parameters ({before:.4f}). Kept the current ones.")
+        w, before, after, better, n = res
+        if not better and not askUser(
+                f"Optimized on {n} reviews, but the new parameters don't predict them better than your "
+                f"current ones (log loss {after:.4f}, now {before:.4f}).\n\nUse the new ones anyway? "
+                "Only useful if you optimized with an older version of this add-on, which didn't "
+                "guard against very short same-day intervals and sudden interval jumps.",
+                defaultno=True):
             return
         cfg2 = get_config()
         if is_global:

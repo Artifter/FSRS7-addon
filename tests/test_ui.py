@@ -164,6 +164,9 @@ class SyncQuery:
     def failure(self, fn):
         return self
 
+    def with_progress(self, *a):
+        return self
+
     def run_in_background(self, **k):
         self.ok(self.op(col))
 
@@ -225,6 +228,21 @@ addon.recompute_all_states()
 assert ops.card_state(col.get_card(card.id))[0] != (1.0, 1.0, 5.0) and "recomputed" in tips[-1], tips
 assert col.db.scalar("select mod from cards where id = ?", card.id) == mod_before + 1
 
+# optimizing: parameters that don't predict better are only used if the user says so
+real_optimizer, current = addon.optimizer, ops.get_config(col)["params"]
+addon.QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (a[3][0], True))
+for answer in (False, True):
+    seen, questions = {}, []
+    addon.optimizer = types.SimpleNamespace(
+        Cancelled=real_optimizer.Cancelled, build_dataset=lambda h, max_reviews: [([3] * 500,)],
+        optimize=lambda data, **k: seen.update(k) or ([0.5] * 34, 0.3, 0.31, False))
+    addon.askUser = lambda text, **k: questions.append((text, k)) or answer
+    addon.on_optimize()
+    assert "don't predict them better" in questions[0][0] and questions[0][1].get("defaultno") and seen["penalties"] is True
+    assert ops.get_config(col)["params"] == ([0.5] * 34 if answer else current)
+addon.optimizer = real_optimizer
+ops.install(col, dict(ops.get_config(col), params=current))
+
 # settings are validated fully
 good_cfg = ops.get_config(col)
 assert ops.validate(good_cfg) is None
@@ -259,4 +277,7 @@ for before, after in ((5, 9), (3, 3)):
     assert ops.migrate(col) is False
     saved = col.get_config(ops.CONFIG_KEY)
     assert saved["optimizerEpochs"] == after and saved["schemaVersion"] == ops.SCHEMA_VERSION, saved
+for before, after in ((200000, 1000000), (50000, 50000)):  # same for the review limit
+    col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=3, optimizerMaxReviews=before))
+    assert ops.migrate(col) is False and ops.get_config(col)["optimizerMaxReviews"] == after
 print("UI OK")

@@ -149,8 +149,49 @@ def done():
         tools = [a.text() for a in mw.form.menuTools.actions()]
         check(any("FSRS-7" in t for t in tools), f"Tools menu entry present")
         check(len(answers) >= 2, f"answered {len(answers)} cards in the real reviewer")
-        finish()
+        optimize()
     step(last, 2000)
+
+
+def optimize():
+    """Tools > FSRS-7 Sync > Optimize parameters, on ~1500 more reviews."""
+    import random
+    col, rng, w = mw.col, random.Random(1), ops.DEFAULT_CONFIG["params"]
+    now, stamp = time.time(), 0
+    for i in range(250):
+        n = col.new_note(col.models.by_name("Basic")); n["Front"] = f"history {i}"; col.add_note(n, 1)
+        c = n.cards()[0]
+        t, st, last = now - rng.uniform(100, 400) * 86400, None, None
+        for k in range(7):
+            r = 3 if st is None else (1 if rng.random() > 0.85 else 3)
+            st = fsrs7.init_state(w, r) if st is None else fsrs7.step(w, st, (t - last) / 86400, r)
+            stamp += 1
+            col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",
+                           int(t * 1000) + stamp % 1000, c.id, -1, r, 1, 1, 2500, 6000, 0 if k == 0 else 1)
+            last, t = t, t + max(0.01, fsrs7.interval(w, st, 0.9) * rng.uniform(0.5, 1.5)) * 86400
+            if t > now:
+                break
+        c.type, c.queue, c.ivl, c.due = 2, 2, 5, col.sched.today + 5
+        col.update_card(c)
+    asked, tips = [], []
+    addon.QInputDialog = type("Pick", (), {"getItem": staticmethod(lambda *a, **k: (a[3][0], True))})
+    addon.askUser = lambda text, **k: asked.append(text) or True
+    addon.showInfo = addon.showWarning = lambda text, **k: asked.append("MESSAGE: " + text)
+    addon.tooltip = lambda text, **k: tips.append(text)
+    started = time.time()
+    addon.on_optimize()
+
+    def wait():
+        if not tips and time.time() - started < 60 and not any(a.startswith("MESSAGE") for a in asked):
+            return step(wait, 200)
+        params = ops.get_config(mw.col)["params"]
+        check(asked and asked[0].startswith("New FSRS-7 parameters saved") and params != w,
+              f"Optimize ran from the menu in {time.time() - started:.1f} s: {asked[:1]}")
+        check(json.dumps(params) in mw.col.get_config("cardStateCustomizer"), "new parameters are in the synced script")
+        check(tips and "recomputed for" in tips[-1] and not ops.missing_state_cids(mw.col),
+              f"states recomputed with them: {tips[-1:]}")
+        finish()
+    step(wait, 200)
 
 
 def on_open():

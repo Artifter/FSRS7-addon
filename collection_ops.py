@@ -27,7 +27,7 @@ SCRIPT_KEY = "cardStateCustomizer"
 BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
 END = "// ==== END FSRS7-SYNC ===="
 CD_KEYS = ("s7", "f7", "d7", "t7")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MS_PER_DAY = 86_400_000
 QUEUE_REVIEW = 2
 TYPE_REVIEW = 2
@@ -49,7 +49,9 @@ DEFAULT_CONFIG = {
     # e.g. [{"deck": "Japanese", "retention": 0.85, "params": [34 numbers]}]
     "decks": [],
     "optimizerEpochs": 9,  # fsrs-rs's FSRS-7 default
-    "optimizerMaxReviews": 200000,
+    # Avoid parameters that give tiny same-day intervals or huge interval jumps.
+    "optimizerSchedulingPenalties": True,
+    "optimizerMaxReviews": 1000000,  # about a minute; larger collections use a random sample of cards
 }
 
 
@@ -86,7 +88,8 @@ def validate(cfg):
         return "maxInterval must be a number of days between 1 and 36500."
     if not (_num(cfg.get("minLearningSecs")) and 1 <= cfg["minLearningSecs"] < 86400):
         return "minLearningSecs must be a number of seconds between 1 and 86399."
-    for key in ("enabled", "fuzz", "fsrsLearningSteps", "onlyListedDecks"):
+    for key in ("enabled", "fuzz", "fsrsLearningSteps", "onlyListedDecks",
+                "optimizerSchedulingPenalties"):
         if not isinstance(cfg.get(key), bool):
             return f"{key} must be true or false."
     for key in ("optimizerEpochs", "optimizerMaxReviews"):
@@ -584,6 +587,8 @@ def migrate(col):
         cfg["memoryRepairNeeded"] = True
     if version < 3 and cfg.get("optimizerEpochs") == 5:
         cfg["optimizerEpochs"] = 9  # the old default; fsrs-rs trains FSRS-7 for 9 epochs
+    if version < 4 and cfg.get("optimizerMaxReviews") == 200000:
+        cfg["optimizerMaxReviews"] = DEFAULT_CONFIG["optimizerMaxReviews"]  # was low for speed
     cfg["schemaVersion"] = SCHEMA_VERSION
     col.set_config(CONFIG_KEY, cfg)
     if version < 2 and cfg.get("enabled"):
