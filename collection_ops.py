@@ -161,6 +161,30 @@ def _dump_cd(data):
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False)
 
 
+def save_derived(col, cards):
+    """Save cards whose only change is our customData keys, without winning a
+    sync conflict against a real change made elsewhere.
+
+    When a card was changed on two devices between syncs, Anki keeps the
+    version with the newer modification time as a whole. A normal save stamps
+    "now", so recomputing states on this computer could discard an answer
+    given on a phone that hadn't synced yet (its due date and state; the
+    review log entry survives). So the modification time only moves one second
+    past the card's previous one: still newer than the copy the server has, so
+    it syncs, but older than any answer or edit made elsewhere since, which
+    then wins. Like any save without an undo step, it clears Anki's undo
+    history; user-started operations (rebuild, removal) use normal undoable
+    saves instead. Returns the OpChanges."""
+    if not cards:
+        from anki.collection import OpChanges
+        return OpChanges()
+    before = {c.id: c.mod for c in cards}
+    changes = col.update_cards(cards, skip_undo_entry=True)
+    for cid, mod in before.items():
+        col.db.execute("update cards set mod = ? where id = ? and usn = -1", mod + 1, cid)
+    return changes
+
+
 def card_state(card):
     """The card's stored FSRS-7 state as ((s, f, d), t7) or None."""
     data = _load_cd(card)
@@ -377,12 +401,7 @@ def restore_states(col, cfg, cids):
         if len(encoded.encode()) <= 100 and encoded != card.custom_data:
             card.custom_data = encoded
             changed.append(card)
-    if changed:
-        changes = col.update_cards(changed, skip_undo_entry=True)
-    else:
-        from anki.collection import OpChanges
-        changes = OpChanges()
-    return SimpleNamespace(changes=changes, count=len(changed))
+    return SimpleNamespace(changes=save_derived(col, changed), count=len(changed))
 
 
 def revlog_fingerprint(col, upto=None):

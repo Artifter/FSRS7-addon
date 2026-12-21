@@ -18,17 +18,43 @@ Postpone, Advance, Flatten and Schedule break move due dates on purpose, like
 Anki's Set due date; FSRS-7 times the next review from the real last answer,
 so they need no change.
 """
+import inspect
 import sys
 
 from . import collection_ops as ops
 
 PATCHED = "_fsrs7_sync_original"
 
+# The code this module hooks into, as FSRS Helper has it. A Helper version that
+# changed these is left alone (and the add-on warns once), never half-patched.
+EXPECTED = {
+    "fuzzed_next_interval": ["self", "stability", "decay"],
+    "get_due_range": ["cid", "stability", "due", "desired_retention", "maximum_interval"],
+}
+
+
+def _params(fn):
+    fn = getattr(fn, PATCHED, fn)
+    try:
+        return list(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        return None
+
 
 def _is_helper_reschedule(mod):
     cls = getattr(mod, "FSRS", None)
     return (cls is not None and callable(getattr(cls, "fuzzed_next_interval", None))
             and callable(getattr(cls, "set_card", None)))
+
+
+def _recognised(pkg):
+    """FSRS Helper's code in `pkg` looks exactly like the code this module hooks."""
+    cls = sys.modules[f"{pkg}.schedule.reschedule"].FSRS
+    disperse = sys.modules.get(f"{pkg}.schedule.disperse_siblings")
+    get_due_range = getattr(disperse, "get_due_range", None)
+    return (_params(cls.fuzzed_next_interval) == EXPECTED["fuzzed_next_interval"]
+            and get_due_range is not None
+            and _params(get_due_range) == EXPECTED["get_due_range"])
 
 
 def find_helper_packages(addon_dirs):
@@ -45,6 +71,10 @@ def patch(get_col, addon_dirs, log=None):
     """Patch every loaded FSRS Helper. Returns the patched package names."""
     patched = []
     for pkg in find_helper_packages(addon_dirs):
+        if not _recognised(pkg):
+            if log:
+                log(f"FSRS-7 Sync: FSRS Helper in {pkg} has changed; not connecting to it")
+            continue
         resched = sys.modules[f"{pkg}.schedule.reschedule"]
         cls = resched.FSRS
         if not hasattr(cls.fuzzed_next_interval, PATCHED):

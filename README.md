@@ -123,6 +123,27 @@ entry:
   rescheduling*): every state is recomputed from the edited log. New answers
   and reviews arriving by sync are not mistaken for edits.
 
+**These writes never override answers from other devices.** When a card was
+changed on two devices between syncs, Anki keeps the copy with the newer
+modification time and discards the other copy's card changes. A normal save
+stamps "now", so a background recompute on the desktop could undo the effect of
+an answer given on a phone that hadn't synced yet. The add-on instead moves a
+card's modification time just one second past its previous value: newer than
+the server's copy, so the state still syncs, but older than any answer or edit
+made elsewhere since, which therefore wins. That card then gets its state at the
+next upkeep. `tests/test_sync_conflict.py` checks this with Anki's own sync
+server, in both sync orders. Like any change without an undo step, these writes
+clear Anki's undo history.
+
+Limits of the automatic checks: an answer given elsewhere within an hour of
+the stored state isn't detected as missed. The scheduler script's own check only
+covers review cards with FSRS on in Deck Options. Neither matters once the
+desktop has synced and run its upkeep.
+
+**Rebuild** and **Remove** are different. You start them, and each is one Edit ›
+Undo step, so they save normally. Sync your other devices before running them,
+as with any bulk change in Anki.
+
 ## Using it with FSRS Helper
 [FSRS Helper](https://github.com/open-spaced-repetition/fsrs4anki-helper) works
 from Anki's own FSRS-6 memory state. Unchanged, its **Reschedule** (including
@@ -133,8 +154,13 @@ its own fuzz, load balancing, easy days and maximum interval, and writes its own
 `v` customData key, which is kept. When FSRS-7 is paused, Helper behaves exactly
 as without this add-on.
 
-- Install FSRS-7 Sync on **every desktop that has FSRS Helper**, since Helper's
-  automatic rescheduling runs on that computer.
+- Install FSRS-7 Sync on **every desktop that has FSRS Helper**. Helper's
+  rescheduling runs on the computer it's installed on. Without FSRS-7 Sync next
+  to it, Helper's automatic rescheduling after sync on that computer would put
+  cards back on FSRS-6 intervals.
+- The connection relies on Helper's internal functions. The add-on checks that
+  they still look exactly as expected before connecting, and otherwise leaves
+  Helper untouched (see the last point).
 - *Postpone*, *Advance*, *Flatten* and *Schedule break* move due dates on
   purpose, like Anki's *Set due date*. FSRS-7 still times the next review from
   the real last answer, so they need no change.
@@ -160,6 +186,13 @@ as without this add-on.
 - `python tests/test_math.py .`: ports vs fsrs-rs reference values, dual-number
   gradients vs finite differences, optimizer on synthetic data.
 - `python tests/test_history.py .`: review-log rules match Anki's.
+- `python tests/test_sync_conflict.py .`: a desktop and a phone syncing through
+  Anki's own sync server. The add-on's automatic writes never override an
+  answer the phone hadn't synced yet, in either sync order.
+- `python tests/replay_check.py . DATA...` (needs `pip install pyarrow` for
+  parquet): replays real or synthetic review logs (anki-revlogs-10k layout) card
+  by card through Anki and the scheduler script, in six setups. Every decision
+  is checked against an independent Python FSRS-7.
 - `node tests/test_script.js .`: scheduler script with mocked Anki states.
 - `python tests/test_e2e.py .` (needs `pip install anki` and node): the real Anki
   backend, with FSRS on and off. Every answer keeps Anki's own memory state. The

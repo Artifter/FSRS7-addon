@@ -162,7 +162,9 @@ class RebuildDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
             "Recompute every reviewed card's FSRS-7 state from its review history.\n"
-            "Only the add-on's own customData keys are written. Edit › Undo reverts it."))
+            "Only the add-on's own customData keys are written. Edit › Undo reverts it.\n\n"
+            "Sync your other devices before you start: Anki keeps the newer copy of a card changed on\n"
+            "two devices, so answers given elsewhere and not yet synced would be overridden.\n"))
         self.resched = QCheckBox(
             "Also move review cards to their FSRS-7 due dates (uses Anki's Set due date,\n"
             "logged in the review history; suspended, buried and filtered-deck cards are left alone)")
@@ -224,7 +226,9 @@ class RemoveDialog(QDialog):
             "  • its part of the custom scheduling script (your own code there stays exactly as is)\n"
             "  • the s7/f7/d7/t7 entries in card customData (other entries stay)\n"
             "Your review history, notes, intervals and Anki's own FSRS/SM-2 data are not touched.\n"
-            "It can be undone with Edit › Undo. Sync afterwards so your other devices follow."))
+            "It can be undone with Edit › Undo. Sync afterwards so your other devices follow.\n\n"
+            "Sync your other devices before you start: Anki keeps the newer copy of a card changed on\n"
+            "two devices, so answers given elsewhere and not yet synced would be overridden.\n"))
         cfg = mw.col.get_config(ops.CONFIG_KEY, None) or {}
         self.repair = QCheckBox("Also restore Anki's own memory states (needed after version 1 of this add-on)")
         self.repair.setChecked(bool(cfg.get("memoryRepairNeeded")))

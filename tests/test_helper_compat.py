@@ -344,4 +344,15 @@ print("9. answer made without the script: stale state detected, Helper uses the 
 
 helper_compat.unpatch([HELPER_PKG])
 check(not hasattr(resched.FSRS.fuzzed_next_interval, helper_compat.PATCHED), "unpatched")
+
+# a Helper update that changes what we hook into is left alone, not half-patched
+real = resched.FSRS.fuzzed_next_interval
+resched.FSRS.fuzzed_next_interval = lambda self, stability, decay, card=None: real(self, stability, decay)
+changed = resched.FSRS.fuzzed_next_interval
+logged = []
+check(helper_compat.patch(lambda: mw.col, [HELPER_PKG], log=logged.append) == [], "changed Helper not patched")
+check(resched.FSRS.fuzzed_next_interval is changed and
+      not hasattr(disperse_mod.get_due_range, helper_compat.PATCHED) and logged, "left exactly as it was")
+resched.FSRS.fuzzed_next_interval = real
+print("10. a Helper version with changed internals is left untouched (and the add-on warns)")
 print(f"HELPER COMPAT OK ({checks} checks)")

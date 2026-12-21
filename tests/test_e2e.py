@@ -99,9 +99,11 @@ def run_script(col, cid):
                 "seed": str((cid * 2654435761 + card.reps) % 2**64)},
         "script": script,
     }
-    out = json.loads(subprocess.run(
-        ["node", os.path.join(HERE, "runjs.js")], input=json.dumps(payload),
-        capture_output=True, text=True, check=True).stdout)
+    proc = subprocess.run(["node", os.path.join(HERE, "runjs.js")], input=json.dumps(payload),
+                          capture_output=True, text=True, check=True)
+    # the script logs and falls back to Anki's own states on any internal error
+    check(proc.stderr.strip() == "", f"script error: {proc.stderr.strip()[:500]}")
+    out = json.loads(proc.stdout)
     new = SchedulingStates()
     ParseDict(out["states"], new)
     for k in RATINGS:
