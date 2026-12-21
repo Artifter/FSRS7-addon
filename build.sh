@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")"
 rm -f fsrs7_sync.ankiaddon
-zip -q fsrs7_sync.ankiaddon __init__.py collection_ops.py fsrs7.py history.py optimizer.py fsrs7_core.js fsrs7_glue.js manifest.json README.md
+zip -q fsrs7_sync.ankiaddon __init__.py collection_ops.py helper_compat.py fsrs7.py history.py optimizer.py fsrs7_core.js fsrs7_glue.js manifest.json README.md
 echo "built fsrs7_sync.ankiaddon"

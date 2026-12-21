@@ -40,12 +40,19 @@ class FakeAddonManager:
     def toggleEnabled(self, module, enable=None):
         self.toggled.append((module, enable))
 
+    def allAddons(self):
+        return ["fsrs7_sync", "759844606"]  # this add-on and an FSRS Helper whose code isn't loaded
+
+    def addonName(self, module):
+        return {"759844606": "FSRS Helper"}.get(module, module)
+
 
 mw = QMainWindow()  # stands in for Anki's main window
 mw.col = col
 mw.addonManager = FakeAddonManager()
 mw.form = types.SimpleNamespace(menuTools=QMenu())
 mw.update_undo_actions = lambda: None
+mw.pm = types.SimpleNamespace(profile={})
 aqt.mw = mw
 
 spec = importlib.util.spec_from_file_location("fsrs7_sync", os.path.join(ADDON, "__init__.py"),
@@ -66,6 +73,9 @@ for hook, fn in [
     (gui_hooks.browser_will_show_context_menu, addon.on_browser_menu),
     (gui_hooks.browser_did_fetch_columns, addon.on_browser_columns),
     (gui_hooks.browser_did_fetch_row, addon.on_browser_row),
+    (gui_hooks.sync_will_start, addon.on_sync_will_start),
+    (gui_hooks.sync_did_finish, addon.on_sync_did_finish),
+    (gui_hooks.state_did_change, addon.on_state_change),
 ]:
     assert fn in hook._hooks, fn.__name__
 
@@ -80,7 +90,11 @@ note = col.new_note(col.models.by_name("Basic"))
 note["Front"] = "x"
 col.add_note(note, 1)
 card = note.cards()[0]
-card.custom_data = '{"s7":5.0,"f7":4.0,"d7":5.0,"t7":%d}' % (int(__import__("time").time()) - 86400)
+answered = int(__import__("time").time()) - 86400  # a review card answered yesterday
+col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",
+               answered * 1000, card.id, -1, 3, 5, 0, 2500, 5000, 0)
+card.type, card.queue, card.ivl, card.due = 2, 2, 5, col.sched.today + 4
+card.custom_data = '{"s7":5.0,"f7":4.0,"d7":5.0,"t7":%d}' % answered
 col.update_card(card)
 
 # deleting the add-on offers the removal dialog
@@ -116,7 +130,68 @@ col.set_config(ops.CONFIG_KEY, {"enabled": True, "params": ops.DEFAULT_CONFIG["p
 col.set_config(ops.SCRIPT_KEY, ops.build_block(ops.get_config(col)) + "\n\nvar mine = 1;")
 asked = []
 addon.askUser = lambda text, **k: asked.append(text) or False
+warned = []
+addon.showWarning = lambda text, **k: warned.append(text)
 addon.on_profile_open()
 assert asked and "Version 1" in asked[0]
 assert ops.strip_block(col.get_config(ops.SCRIPT_KEY)) == "var mine = 1;"
+assert len(warned) == 1 and "FSRS Helper" in warned[0], warned  # a Helper it couldn't connect to
+addon.patch_fsrs_helper()
+assert len(warned) == 1, "warned once"
+
+
+# automatic upkeep (collection ops run synchronously here)
+class SyncOp:
+    def __init__(self, parent, op):
+        self.op, self.ok, self.err = op, None, None
+
+    def success(self, fn):
+        self.ok = fn
+        return self
+
+    def failure(self, fn):
+        self.err = fn
+        return self
+
+    def run_in_background(self, **k):
+        self.ok(self.op(col))
+
+
+addon.CollectionOp = SyncOp
+tips = []
+addon.tooltip = lambda text, **k: tips.append(text)
+ops.install(col, dict(ops.DEFAULT_CONFIG))
+addon.run_upkeep(thorough=True)  # first run: records the review log's fingerprint
+ops.restore_states(col, ops.get_config(col), [card.id])  # the state its review log gives
+good = ops.card_state(col.get_card(card.id))
+assert good is not None and good[0] != (5.0, 4.0, 5.0)
+
+card = col.get_card(card.id)
+card.custom_data = ""  # e.g. FSRS Helper's "Clear custom data"
+col.update_card(card)
+addon.on_state_change("deckBrowser", "review")  # the quick check runs on the deck list
+addon.run_upkeep()
+assert ops.card_state(col.get_card(card.id)) == good and "1 cards" in tips[-1], tips
+
+now_ms = int(__import__("time").time() * 1000)
+col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",  # answered without the script
+               now_ms, card.id, -1, 3, 9, 5, 2500, 5000, 1)
+addon.run_upkeep()
+assert ops.card_state(col.get_card(card.id)) == good, "the quick check leaves stale states alone"
+addon.on_sync_will_start()
+col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",  # a synced review, older id
+               now_ms - 3 * 3600 * 1000, card.id, -1, 3, 9, 5, 2500, 5000, 1)
+tips.clear()
+addon.run_upkeep(after_sync=True)
+fresh = ops.card_state(col.get_card(card.id))
+assert fresh[1] == now_ms // 1000 and fresh != good, fresh
+assert tips and "history changed" not in tips[-1], tips
+
+col.db.execute("update revlog set ease = 4 where id = ?", now_ms)  # history edited
+tips.clear()
+addon.run_upkeep()
+assert ops.card_state(col.get_card(card.id)) != fresh and "history changed" in tips[-1], tips
+tips.clear()
+addon.run_upkeep()
+assert not tips, "nothing left to do"
 print("UI OK")

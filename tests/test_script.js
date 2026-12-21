@@ -11,7 +11,8 @@ function run(cur,nexts,cd,extra){
 const show=s=>{const n=s.normal;if(n.review)return 'review '+n.review.scheduledDays+'d';
  if(n.learning)return 'learn '+n.learning.scheduledSecs+'s';if(n.relearning)return 'relearn '+n.relearning.learning.scheduledSecs+'s';return JSON.stringify(n)};
 const MS={stability:7.5,difficulty:6.1}; // Anki's own (FSRS-6) memory state
-const rv=d=>({review:{scheduledDays:d,elapsedDays:0,easeFactor:2.5,lapses:0,leeched:false,memoryState:MS}});
+// a review card answered `e` days ago (default: on time, e = d)
+const rv=(d,e)=>({review:{scheduledDays:d,elapsedDays:e===undefined?d:e,easeFactor:2.5,lapses:0,leeched:false,memoryState:MS}});
 function memOf(n){if(n.review)return n.review.memoryState;if(n.learning)return n.learning.memoryState;if(n.relearning)return n.relearning.review.memoryState;}
 const lrn={learning:{remainingSteps:2,scheduledSecs:60,elapsedSecs:0,memoryState:MS}};
 const relrn={relearning:{review:{...rv(1).review,lapses:1},learning:{remainingSteps:1,scheduledSecs:600,elapsedSecs:0,memoryState:MS}}};
@@ -44,4 +45,63 @@ console.log('Anki memory state untouched in every case: OK');
   const g = r.states.good.normal;
   if (!g.learning || g.learning.scheduledSecs < 600) throw new Error('Good was graduated: ' + JSON.stringify(g));
   console.log('learning card, Good a minute after Again: stays in learning for', g.learning.scheduledSecs, 's: OK');
+}
+// Anki's reviewer passes ctx.seed as a BigInt (protobuf-es uint64): must not throw.
+{
+  const t = Math.floor(Date.now()/1000) - 10*86400;
+  const FSRS7_CONFIG = {enabled:true,params:P,retention:0.9,fuzz:true,maxInterval:36500,decks:[]};
+  const states = {current:{normal:rv(10)},again:{normal:relrn},hard:{normal:rv(9)},good:{normal:rv(12)},easy:{normal:rv(20)}};
+  const cd = {s7:21.5,f7:237,d7:5,t7:t};
+  const customData = {again:{...cd},hard:{...cd},good:{...cd},easy:{...cd}};
+  const errors = []; const origErr = console.error; console.error = (...a) => errors.push(a.join(' '));
+  new Function('FSRS7_CONFIG','states','customData','ctx',core+glue)(FSRS7_CONFIG,states,customData,{deckName:'Default',seed:BigInt('12345678901234567890')});
+  console.error = origErr;
+  if (errors.length) throw new Error('script failed with a BigInt seed: ' + errors[0]);
+  if (states.good.normal.review.scheduledDays === 12) throw new Error('FSRS-7 interval not applied');
+  console.log('BigInt seed (as in Anki\'s reviewer): good ->', states.good.normal.review.scheduledDays, 'days: OK');
+}
+// All or nothing: an internal error leaves Anki's states and customData untouched.
+{
+  const FSRS7_CONFIG = {enabled:true,params:null,retention:0.9,fuzz:true,decks:[]}; // broken params
+  const mk = () => ({current:{normal:rv(10)},again:{normal:relrn},hard:{normal:rv(9)},good:{normal:rv(12)},easy:{normal:rv(20)}});
+  const states = mk(), before = JSON.stringify(states);
+  const customData = {again:{x:1},hard:{x:1},good:{x:1},easy:{x:1}}, cdBefore = JSON.stringify(customData);
+  const origErr = console.error; console.error = () => {};
+  new Function('FSRS7_CONFIG','states','customData','ctx',core+glue)(FSRS7_CONFIG,states,customData,{deckName:'D',seed:1n});
+  console.error = origErr;
+  if (JSON.stringify(states) !== before || JSON.stringify(customData) !== cdBefore) throw new Error('partial changes left after an error');
+  console.log('internal error -> Anki\'s own states and customData kept exactly: OK');
+}
+// customData never goes over Anki's 100-byte limit, whatever else is stored there.
+{
+  const t = Math.floor(Date.now()/1000) - 86400;
+  for (const extra of [{}, {v:'reschedule'}, {v:'reschedule', note:'éééééééééé'}, {big:'x'.repeat(70)}]) {
+    const cd0 = {s7:0.00012346, f7:0.00012346, d7:1.2346, t7:t, ...extra};
+    const r = run(rv(10), [relrn, rv(9), rv(12), rv(20)], cd0);
+    for (const k of ['again','hard','good','easy']) {
+      const str = JSON.stringify(r.customData[k]);
+      const bytes = Buffer.byteLength(str, 'utf8');
+      if (bytes > 100) throw new Error('customData ' + bytes + ' bytes: ' + str);
+      for (const key in extra) if (r.customData[k][key] !== extra[key]) throw new Error('other key lost: ' + key);
+    }
+    console.log('customData with', JSON.stringify(extra), '->', Buffer.byteLength(JSON.stringify(r.customData.good)), 'bytes, FSRS-7 state', r.customData.good.s7 === undefined ? 'left out' : 'kept');
+  }
+}
+// A stored state older than the card's last answer (answered where the script
+// didn't run, e.g. while paused) must not be used: Anki's memory state has seen
+// that answer, the stored state hasn't.
+{
+  const now = Math.floor(Date.now()/1000);
+  const nexts = [relrn, rv(9), rv(12), rv(20)];
+  const old = {s7:21.5, f7:237, d7:5, t7:now - 30*86400};          // FSRS-7 last saw an answer 30 days ago
+  const stale = run(rv(10, 10), nexts, old);                         // Anki: last answered 10 days ago
+  const boot = run(rv(10, 10), nexts, {});                           // a card without FSRS-7 state
+  const fine = run(rv(30, 30), nexts, old);                          // Anki agrees: answered 30 days ago
+  const near = run(rv(29, 29), nexts, old);                          // day boundaries: still the same answer
+  const pick = r => JSON.stringify([r.states, r.customData.good.s7, r.customData.good.d7]);
+  if (pick(stale) !== pick(boot)) throw new Error('stale state used: ' + pick(stale) + ' vs ' + pick(boot));
+  if (pick(fine) === pick(run(rv(30, 30), nexts, {}))) throw new Error('valid state ignored');
+  if (near.customData.good.s7 === run(rv(29, 29), nexts, {}).customData.good.s7) throw new Error('valid state ignored near a day boundary');
+  keepsMem(stale);
+  console.log('stored state older than the last answer -> Anki\'s memory state used instead: OK');
 }

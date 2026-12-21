@@ -272,6 +272,159 @@ def rebuild_states(col, cfg, reschedule):
     )
 
 
+# ---------------------------------------------------------------- automatic upkeep
+# Other tools can wipe customData (e.g. FSRS Helper's "Clear custom data") or
+# edit the review log (e.g. FSRS Helper's "Remedy Hard misuse"). These keep the
+# FSRS-7 states in step with the review history. They only write our own
+# customData keys and make no undo entry: the states are derived data.
+
+def _histories_for(col, cids):
+    rows = []
+    cids = list(cids)
+    for i in range(0, len(cids), 500):
+        chunk = ",".join(str(int(c)) for c in cids[i:i + 500])
+        rows += col.db.all(
+            "select cid, id, ease, type, ivl, lastIvl, factor from revlog "
+            f"where cid in ({chunk}) order by cid, id")
+    return history.card_histories(rows)
+
+
+# Review log rows that are answers, as Anki's FSRS counts them: not Manual /
+# Rescheduled entries (rating 0) and not cramming in filtered decks.
+ANSWERED = "ease > 0 and not (type = 3 and factor = 0)"
+# The scheduling script stamps t7 when the card is shown; it is answered later.
+STALE_SLACK_SECS = 3600
+
+
+def _t7_from_row(data):
+    """t7 of the FSRS-7 state stored in a cards.data value, or None."""
+    try:
+        cd = json.loads(json.loads(data).get("cd") or "{}")
+        return float(cd["t7"]) if "s7" in cd else None
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def stale_state_cids(col):
+    """Cards whose stored FSRS-7 state is older than their last answer: answered
+    where the scheduling script didn't run (a client without custom
+    scheduling), or while FSRS-7 was paused or the deck wasn't covered."""
+    last = dict(col.db.all(f"select cid, max(id) from revlog where {ANSWERED} group by cid"))
+    out = []
+    for cid, data in col.db.all("select id, data from cards where data like '%s7%'"):
+        t7, answered = _t7_from_row(data), last.get(cid)
+        if t7 is not None and answered is not None and answered / 1000 > t7 + STALE_SLACK_SECS:
+            out.append(cid)
+    return out
+
+
+def _is_stale(col, cid, t7):
+    answered = col.db.scalar(f"select max(id) from revlog where cid = ? and {ANSWERED}", cid)
+    return answered is not None and answered / 1000 > t7 + STALE_SLACK_SECS
+
+
+def current_state(col, card, w):
+    """((s, f, d), time of the answer it reflects) for a reviewed card: the stored
+    state, or the review history replayed if it is missing or stale. None for new
+    cards and cards with no usable history."""
+    if card.type == 0:
+        return None
+    found = card_state(card)
+    if found is not None and not _is_stale(col, card.id, found[1]):
+        return found
+    h = _histories_for(col, [card.id]).get(card.id)
+    if h is None:
+        return None
+    return history.replay(fsrs7, w, h), h["revs"][-1][0] / 1000
+
+
+def missing_state_cids(col):
+    """Reviewed cards (not new) that have no FSRS-7 state."""
+    return col.db.list("select id from cards where type != 0 and data not like '%s7%'")
+
+
+def all_state_cids(col):
+    """Every card that has, or should have, an FSRS-7 state."""
+    return col.db.list("select id from cards where type != 0 or data like '%s7%'")
+
+
+def restore_states(col, cfg, cids):
+    """Recompute the FSRS-7 state of `cids` from their review history (cards
+    with no usable history lose stale state). No undo entry: derived data."""
+    hists = _histories_for(col, cids)
+    deck_names = {d.id: d.name for d in col.decks.all_names_and_ids()}
+    changed = []
+    for cid in cids:
+        h = hists.get(cid)
+        try:
+            card = col.get_card(cid)
+        except Exception:
+            continue
+        if h is None:
+            if strip_card_keys(card):
+                changed.append(card)
+            continue
+        rule, w, _ = params_and_retention(cfg, deck_names.get(card.odid or card.did, ""))
+        if cfg.get("onlyListedDecks") and not rule:
+            continue
+        st = history.replay(fsrs7, w, h)
+        data = _load_cd(card)
+        data.update({
+            "s7": float(f"{st[0]:.5g}"), "f7": float(f"{st[1]:.5g}"),
+            "d7": float(f"{st[2]:.5g}"), "t7": h["revs"][-1][0] // 1000,
+        })
+        encoded = _dump_cd(data)
+        if len(encoded.encode()) <= 100 and encoded != card.custom_data:
+            card.custom_data = encoded
+            changed.append(card)
+    if changed:
+        changes = col.update_cards(changed, skip_undo_entry=True)
+    else:
+        from anki.collection import OpChanges
+        changes = OpChanges()
+    return SimpleNamespace(changes=changes, count=len(changed))
+
+
+def revlog_fingerprint(col, upto=None):
+    """(max id, count, sum of ratings) of the review log, optionally only rows
+    with id <= upto. New answers and synced reviews only add rows; a change in
+    the rows up to a previous max id means the existing history was edited."""
+    if upto is None:
+        mx, n, total = col.db.first("select max(id), count(), total(ease) from revlog")
+        return (mx or 0, n, int(total or 0))
+    n, total = col.db.first("select count(), total(ease) from revlog where id <= ?", upto)
+    return (upto, n, int(total or 0))
+
+
+def history_was_edited(col, baseline):
+    if not baseline:
+        return False
+    return tuple(revlog_fingerprint(col, baseline[0])) != tuple(baseline)
+
+
+def card_fsrs7_interval(col, card, cfg=None):
+    """FSRS-7's interval in days (from the last answer, at the configured
+    retention, capped at the maximum interval) for a card, or None when FSRS-7
+    is off, the card isn't covered, or it has no review history."""
+    cfg = cfg or get_config(col)
+    if not cfg.get("enabled"):
+        return None
+    rule, w, dr = params_and_retention(cfg, col.decks.name(card.odid or card.did))
+    if cfg.get("onlyListedDecks") and not rule:
+        return None
+    found = current_state(col, card, w)
+    if found is None:
+        return None
+    return min(fsrs7.interval(w, found[0], dr), float(cfg["maxInterval"]))
+
+
+def equivalent_power_stability(interval, retention, decay):
+    """The stability that makes the FSRS-5/6 power curve
+    R(t) = (1 + factor * t / S) ** decay reach `retention` after `interval` days."""
+    factor = 0.9 ** (1 / decay) - 1
+    return interval * factor / (retention ** (1 / decay) - 1)
+
+
 # ---------------------------------------------------------------- removal & repair
 
 def fsrs_enabled(col):
@@ -380,12 +533,12 @@ def card_fsrs7_info(col, card, cfg=None):
     """FSRS-7 numbers for one card (read only)."""
     import time
 
-    found = card_state(card)
+    cfg = cfg or get_config(col)
+    _, w, dr = params_and_retention(cfg, col.decks.name(card.odid or card.did))
+    found = current_state(col, card, w)
     if found is None:
         return None
     st, t7 = found
-    cfg = cfg or get_config(col)
-    _, w, dr = params_and_retention(cfg, col.decks.name(card.odid or card.did))
     elapsed = max(0.0, (time.time() - t7) / 86400)
     return {
         "stability": fsrs7.s90(w, st),

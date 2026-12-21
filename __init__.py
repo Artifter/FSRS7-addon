@@ -1,7 +1,7 @@
 """FSRS-7 Sync: FSRS-7 scheduling for stock Anki, synced to every device.
 
 The FSRS-7 maths and your settings live in the collection's custom scheduling
-script, which syncs and which AnkiDroid, AnkiMobile and AnkiWeb run; each card's
+script, which syncs and which AnkiDroid and AnkiMobile run too; each card's
 FSRS-7 state lives in its customData. See collection_ops.py for exactly what is
 written, and "Remove FSRS-7 from collection" for taking it all out again.
 """
@@ -11,13 +11,14 @@ import time
 from aqt import gui_hooks, mw
 from aqt.operations import CollectionOp, QueryOp
 from aqt.qt import (
+    QTimer,
     QAction, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QMenu,
     QPlainTextEdit, QVBoxLayout,
 )
 from aqt.utils import askUser, showInfo, showWarning, tooltip
 
 from . import collection_ops as ops
-from . import fsrs7, optimizer
+from . import fsrs7, helper_compat, optimizer
 
 ADDON_MODULE = __name__
 
@@ -199,11 +200,9 @@ def on_resume():
     cfg = get_config()
     cfg["enabled"] = True
     ops.install(mw.col, cfg)
-    if askUser("FSRS-7 scheduling is on.\n\nRebuild the FSRS-7 states from your review history now? "
-               "(Recommended if cards were reviewed while it was paused.)"):
-        run_rebuild(ask=False)
-    else:
-        tooltip("FSRS-7 scheduling enabled.")
+    tooltip("FSRS-7 scheduling enabled.")
+    # cards answered while it was paused get their FSRS-7 state from the review log
+    run_upkeep(thorough=True)
 
 
 def on_pause():
@@ -371,6 +370,113 @@ def on_browser_row(item_id, is_note, row, columns):
 
 # ---------------------------------------------------------------- startup
 
+# ---------------------------------------------------------------- automatic upkeep
+
+BASELINE_KEY = "fsrs7SyncRevlogBaseline"  # kept in this computer's profile, not synced
+_upkeep = {"running": False, "edited_before_sync": False, "unrecoverable": set()}
+
+
+def _baseline():
+    b = (mw.pm.profile or {}).get(BASELINE_KEY) if mw.pm else None
+    return tuple(b) if b else None
+
+
+def _set_baseline(fp):
+    if mw.pm and mw.pm.profile is not None:
+        mw.pm.profile[BASELINE_KEY] = list(fp)
+
+
+def run_upkeep(after_sync=False, thorough=False):
+    """Keep FSRS-7 states in step with the review history:
+    - cards whose FSRS-7 state was wiped (e.g. FSRS Helper's "Clear custom
+      data") get it back from their review history;
+    - thorough (at startup, after sync): also cards answered where the
+      scheduling script didn't run (a client without custom scheduling, or
+      while FSRS-7 was paused);
+    - if the existing review history was edited (e.g. FSRS Helper's "Remedy
+      Hard misuse"), every state is recomputed.
+    Only our customData keys are written."""
+    col = mw.col
+    if col is None or _upkeep["running"]:
+        return
+    cfg = get_config()
+    if not cfg.get("enabled") or not ops.installed_in_collection(col):
+        return
+    if after_sync:
+        # synced reviews can carry older ids, so compare only what was seen before the sync
+        edited = _upkeep["edited_before_sync"]
+    else:
+        edited = ops.history_was_edited(col, _baseline())
+    _upkeep["edited_before_sync"] = False
+    thorough = thorough or after_sync
+
+    def find(col):
+        if edited:
+            return ops.all_state_cids(col)
+        cids = set(ops.missing_state_cids(col)) - _upkeep["unrecoverable"]
+        if thorough:
+            cids |= set(ops.stale_state_cids(col)) - _upkeep["unrecoverable"]
+        return sorted(cids)
+
+    if not thorough and not edited and not find(col):  # the quick check, on the main thread
+        _set_baseline(ops.revlog_fingerprint(col))
+        return
+
+    def op(col):
+        cids = find(col)
+        out = ops.restore_states(col, cfg, cids)
+        out.left = (set(ops.missing_state_cids(col)) | set(ops.stale_state_cids(col))) & set(cids)
+        out.fingerprint = ops.revlog_fingerprint(col)
+        return out
+
+    def done(out):
+        _upkeep["running"] = False
+        _upkeep["unrecoverable"].update(out.left)
+        _set_baseline(out.fingerprint)
+        if out.count:
+            tooltip(f"FSRS-7: {'review history changed, ' if edited else ''}"
+                    f"updated the FSRS-7 state of {out.count} cards.")
+
+    def failed(err):
+        _upkeep["running"] = False
+        print("FSRS-7 Sync upkeep failed:", err)
+
+    _upkeep["running"] = True
+    CollectionOp(mw, op).success(done).failure(failed).run_in_background()
+
+
+def on_sync_will_start():
+    col = mw.col
+    if col is not None:
+        _upkeep["edited_before_sync"] = ops.history_was_edited(col, _baseline())
+
+
+def on_sync_did_finish():
+    QTimer.singleShot(500, lambda: run_upkeep(after_sync=True))
+
+
+def on_state_change(new_state, old_state):
+    if new_state in ("deckBrowser", "overview"):
+        QTimer.singleShot(300, run_upkeep)
+
+
+def patch_fsrs_helper():
+    dirs = mw.addonManager.allAddons()
+    patched = helper_compat.patch(lambda: mw.col, dirs, log=print)
+    # an FSRS Helper version whose code this version doesn't recognise: say so once
+    for d in dirs:
+        name = mw.addonManager.addonName(d).lower()
+        meta = mw.addonManager.addon_meta(d)
+        if ("fsrs" in name and "helper" in name and meta.enabled and d not in patched
+                and mw.pm.profile.get("fsrs7SyncHelperWarned") != d):
+            mw.pm.profile["fsrs7SyncHelperWarned"] = d
+            showWarning("FSRS-7 Sync couldn't connect to this version of FSRS Helper. Its "
+                        "Reschedule and Disperse features will use Anki's FSRS-6 intervals "
+                        "while FSRS-7 is on; avoid them, and turn off its automatic "
+                        "rescheduling after sync.")
+    return patched
+
+
 def on_profile_open():
     col = mw.col
     needs_repair = ops.migrate(col)
@@ -385,6 +491,8 @@ def on_profile_open():
                    "states now (computed by Anki from your review history)?"):
             CollectionOp(mw, ops.repair_memory_states).success(
                 lambda out: tooltip(f"{out.count} memory states restored.")).run_in_background()
+    patch_fsrs_helper()
+    QTimer.singleShot(3000, lambda: run_upkeep(thorough=True))
 
 
 def setup_menu():
@@ -412,6 +520,9 @@ def setup_menu():
 setup_menu()
 wrap_toggle_enabled()
 gui_hooks.profile_did_open.append(on_profile_open)
+gui_hooks.sync_will_start.append(on_sync_will_start)
+gui_hooks.sync_did_finish.append(on_sync_did_finish)
+gui_hooks.state_did_change.append(on_state_change)
 gui_hooks.addons_dialog_will_delete_addons.append(on_addons_will_delete)
 gui_hooks.reviewer_will_show_context_menu.append(on_reviewer_menu)
 gui_hooks.browser_will_show_context_menu.append(on_browser_menu)

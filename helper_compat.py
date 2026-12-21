@@ -1,0 +1,111 @@
+"""Let FSRS Helper (open-spaced-repetition/fsrs4anki-helper) and FSRS-7 Sync work
+side by side.
+
+FSRS Helper computes intervals from Anki's own (FSRS-6) memory state in two
+places:
+- `schedule.reschedule.FSRS.fuzzed_next_interval(stability, decay)`: used by
+  Reschedule (all / recent / selected cards), auto reschedule after sync and
+  Easy Days; it runs after `FSRS.set_card(card)`;
+- `schedule.disperse_siblings.get_due_range(cid, stability, due, retention,
+  max_ivl)`: used by Disperse siblings (manual and automatic).
+While FSRS-7 is on, these get, for each card, the stability that makes Helper's
+own formula land on FSRS-7's interval. Helper then applies its own fuzz, load
+balancing, easy days and maximum interval as usual, and writes its usual
+customData key "v", which FSRS-7 Sync keeps. When FSRS-7 is paused, a card has
+no review history, or anything goes wrong, Helper's original numbers are used.
+
+Postpone, Advance, Flatten and Schedule break move due dates on purpose, like
+Anki's Set due date; FSRS-7 times the next review from the real last answer,
+so they need no change.
+"""
+import sys
+
+from . import collection_ops as ops
+
+PATCHED = "_fsrs7_sync_original"
+
+
+def _is_helper_reschedule(mod):
+    cls = getattr(mod, "FSRS", None)
+    return (cls is not None and callable(getattr(cls, "fuzzed_next_interval", None))
+            and callable(getattr(cls, "set_card", None)))
+
+
+def find_helper_packages(addon_dirs):
+    """Top-level add-on packages that contain FSRS Helper's scheduling code."""
+    found = []
+    for name in addon_dirs:
+        mod = sys.modules.get(f"{name}.schedule.reschedule")
+        if mod is not None and _is_helper_reschedule(mod):
+            found.append(name)
+    return found
+
+
+def patch(get_col, addon_dirs, log=None):
+    """Patch every loaded FSRS Helper. Returns the patched package names."""
+    patched = []
+    for pkg in find_helper_packages(addon_dirs):
+        resched = sys.modules[f"{pkg}.schedule.reschedule"]
+        cls = resched.FSRS
+        if not hasattr(cls.fuzzed_next_interval, PATCHED):
+            original = cls.fuzzed_next_interval
+
+            def fuzzed_next_interval(self, stability, decay, _original=original):
+                try:
+                    card = getattr(self, "card", None)
+                    if card is not None:
+                        s = _fsrs7_stability(get_col(), card, self.desired_retention, decay)
+                        if s is not None:
+                            stability = s
+                except Exception as e:  # never break Helper
+                    if log:
+                        log(f"FSRS-7 Sync: using Helper's own interval ({e})")
+                return _original(self, stability, decay)
+
+            setattr(fuzzed_next_interval, PATCHED, original)
+            cls.fuzzed_next_interval = fuzzed_next_interval
+
+        disperse = sys.modules.get(f"{pkg}.schedule.disperse_siblings")
+        get_due_range = getattr(disperse, "get_due_range", None)
+        if get_due_range is not None and not hasattr(get_due_range, PATCHED):
+
+            def patched_get_due_range(cid, stability, due, desired_retention, maximum_interval,
+                                      _original=get_due_range):
+                try:
+                    col = get_col()
+                    card = col.get_card(cid)
+                    decay = -(getattr(card, "decay", None) or 0.5)  # Helper's get_decay()
+                    s = _fsrs7_stability(col, card, desired_retention, decay)
+                    if s is not None:
+                        stability = s
+                except Exception as e:  # never break Helper
+                    if log:
+                        log(f"FSRS-7 Sync: using Helper's own range ({e})")
+                return _original(cid, stability, due, desired_retention, maximum_interval)
+
+            setattr(patched_get_due_range, PATCHED, get_due_range)
+            disperse.get_due_range = patched_get_due_range
+        patched.append(pkg)
+    return patched
+
+
+def unpatch(addon_dirs):
+    for pkg in find_helper_packages(addon_dirs):
+        cls = sys.modules[f"{pkg}.schedule.reschedule"].FSRS
+        original = getattr(cls.fuzzed_next_interval, PATCHED, None)
+        if original is not None:
+            cls.fuzzed_next_interval = original
+        disperse = sys.modules.get(f"{pkg}.schedule.disperse_siblings")
+        original = getattr(getattr(disperse, "get_due_range", None), PATCHED, None)
+        if original is not None:
+            disperse.get_due_range = original
+
+
+def _fsrs7_stability(col, card, retention, decay):
+    """Stability for Helper's power-curve formula that gives FSRS-7's interval."""
+    if col is None:
+        return None
+    ivl = ops.card_fsrs7_interval(col, card)
+    if ivl is None:
+        return None
+    return ops.equivalent_power_stability(ivl, retention, decay)

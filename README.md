@@ -1,7 +1,8 @@
 # FSRS-7 Sync (Anki add-on)
 
 Schedules reviews with **FSRS-7** in stock Anki (23.10+), and makes every synced
-device (other desktops, AnkiDroid, AnkiMobile, AnkiWeb) use it too. Only the
+device that runs Anki's custom scheduling (other desktops, AnkiDroid, AnkiMobile)
+use it too. Only the
 desktop where you change settings needs the add-on. Everything it does can be
 taken out again without losing or changing any of your data (see
 [Removing the add-on](#removing-the-add-on--going-back-to-fsrs-6)).
@@ -64,7 +65,8 @@ If you delete the add-on's folder by hand instead, remove the block between
 scheduling, and sync. The leftover customData keys are harmless.
 
 **Pause** (Tools › FSRS-7 Sync › Pause) stops FSRS-7 everywhere but keeps the
-card states. **Resume** offers to rebuild them from the reviews done meanwhile.
+card states. **Resume** brings the states of cards answered meanwhile up to date
+from the review log (see [Keeping states up to date](#keeping-states-up-to-date)).
 
 ### Upgrading from version 1
 Version 1 wrote FSRS-7 values into Anki's own memory state, and Anki copies
@@ -104,6 +106,44 @@ state with the exact time since the previous answer. Lapses, leeches and ease
 stay Anki's own, and filtered decks that don't reschedule keep Anki's preview
 behaviour.
 
+## Keeping states up to date
+A card's FSRS-7 state is derived from its review history, so the add-on keeps
+the two in step on its own. Only its customData keys are written, with no undo
+entry:
+- **Wiped states** (customData cleared by another tool, e.g. FSRS Helper's
+  *Clear custom data*): rebuilt from the review log the next time you return
+  to the deck list.
+- **Answers the script didn't see** (FSRS-7 was paused, or the card was answered
+  on a client that doesn't run custom scheduling): at startup and after every
+  sync, these cards get their state recomputed from the review log. Until then,
+  the scheduler script notices a state that predates the card's last answer
+  (with FSRS on in Deck Options) and starts from Anki's memory state instead,
+  which saw that answer.
+- **Edited history** (e.g. FSRS Helper's *Remedy Hard misuse* or *Clear manual
+  rescheduling*): every state is recomputed from the edited log. New answers
+  and reviews arriving by sync are not mistaken for edits.
+
+## Using it with FSRS Helper
+[FSRS Helper](https://github.com/open-spaced-repetition/fsrs4anki-helper) works
+from Anki's own FSRS-6 memory state. Unchanged, its **Reschedule** (including
+*auto reschedule after sync* and *Easy Days*) and **Disperse siblings** would
+replace FSRS-7 intervals with FSRS-6 ones. While FSRS-7 is on, this add-on
+hands those two features FSRS-7's interval for each card. Helper still applies
+its own fuzz, load balancing, easy days and maximum interval, and writes its own
+`v` customData key, which is kept. When FSRS-7 is paused, Helper behaves exactly
+as without this add-on.
+
+- Install FSRS-7 Sync on **every desktop that has FSRS Helper**, since Helper's
+  automatic rescheduling runs on that computer.
+- *Postpone*, *Advance*, *Flatten* and *Schedule break* move due dates on
+  purpose, like Anki's *Set due date*. FSRS-7 still times the next review from
+  the real last answer, so they need no change.
+- Helper's statistics and its memory-state display show Anki's FSRS-6 values.
+  For FSRS-7 values use **FSRS-7 card info** and the browser columns.
+- If an FSRS Helper version's code isn't recognised, the add-on says so once at
+  startup. Its Reschedule and Disperse would then use FSRS-6 intervals, so avoid
+  them and turn off its automatic rescheduling.
+
 ## Notes
 - The optimizer follows fsrs-rs's FSRS-7 training: recency-weighted log loss over
   all reviews (same-day included), L2 pull toward the defaults, Adam, fsrs-rs's
@@ -128,4 +168,9 @@ behaviour.
   rescheduling through Deck Options works afterwards. Version-1 repair works.
 - `QT_QPA_PLATFORM=offscreen python tests/test_ui.py .` (needs `pip install aqt
   pyqt6 pyqt6-webengine`): menus, hooks, dialogs, the delete/disable prompts,
-  card info and browser columns with real Qt.
+  card info, browser columns and the automatic upkeep with real Qt.
+- `QT_QPA_PLATFORM=offscreen python tests/test_helper_compat.py . HELPER_DIR`
+  (HELPER_DIR: a checkout of fsrs4anki-helper with its submodule): FSRS Helper's
+  own Reschedule, auto reschedule after sync, Disperse siblings, Clear custom
+  data and Remedy SQL on a collection with months of history, with FSRS-7 on and
+  paused.

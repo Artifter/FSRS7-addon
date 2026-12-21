@@ -94,7 +94,9 @@ def run_script(col, cid):
     payload = {
         "states": MessageToDict(states, always_print_fields_with_no_presence=True),
         "customData": {k: json.loads(card.custom_data or "{}") for k in RATINGS},
-        "ctx": {"deckName": col.decks.name(card.odid or card.did), "seed": cid % 1000},
+        # like the reviewer: a 64-bit seed (made a BigInt by runjs.js)
+        "ctx": {"deckName": col.decks.name(card.odid or card.did),
+                "seed": str((cid * 2654435761 + card.reps) % 2**64)},
         "script": script,
     }
     out = json.loads(subprocess.run(

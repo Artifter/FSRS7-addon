@@ -1,7 +1,26 @@
 // Card-state customizer glue. Runs in Anki's "custom scheduling" hook on every
-// client (desktop, AnkiDroid, AnkiMobile, AnkiWeb). Globals provided by Anki:
+// client that supports custom scheduling (desktop, AnkiDroid, AnkiMobile).
+// Globals provided by Anki:
 // states, customData, ctx (states use proto3 JSON: camelCase, oneof = key).
 (function () {
+  // All or nothing: if anything below fails, put back Anki's own states and
+  // customData, so the answer is scheduled exactly as Anki would and any code
+  // after this block still runs.
+  var names4 = ["again", "hard", "good", "easy"];
+  var backup = JSON.stringify({ states: states, customData: customData });
+  try {
+    fsrs7Schedule();
+  } catch (e) {
+    var b = JSON.parse(backup);
+    for (var i = 0; i < names4.length; i++) {
+      states[names4[i]] = b.states[names4[i]];
+      customData[names4[i]] = b.customData[names4[i]];
+    }
+    if (typeof console !== "undefined" && console.error) console.error("FSRS-7 Sync:", e);
+  }
+})();
+
+function fsrs7Schedule() {
   var C = FSRS7_CONFIG;
   if (!C || !C.enabled) return;
   var w = C.params;
@@ -20,6 +39,10 @@
   if (C.onlyListedDecks && !rule) return;
   var dr = rule && rule.retention ? rule.retention : C.retention;
   if (rule && rule.params && rule.params.length === 34) w = rule.params;
+  // ctx.seed is a uint64: a BigInt in Anki's reviewer (protobuf-es), maybe a
+  // number or string elsewhere. Mixing a BigInt with numbers throws, so take
+  // its last digits as a plain number.
+  var seed = ctx.seed === undefined || ctx.seed === null ? 0 : Number(String(ctx.seed).slice(-9)) || 0;
   var maxIvl = C.maxInterval || 36500;
   var minSecs = C.minLearningSecs || 60;
 
@@ -49,9 +72,16 @@
   var curReview = curN.review || (curN.relearning && curN.relearning.review) || null;
   var prev = null, elapsed = 0;
 
+  var stored = cur.s7 !== undefined && cur.f7 !== undefined && cur.d7 !== undefined && cur.t7 !== undefined;
+  // A stored state older than the card's last answer (answered where this
+  // script didn't run) would skip that answer. With FSRS on, Anki keeps a review
+  // card's interval and due date in step with its last answer, so elapsedDays
+  // shows it; Anki's memory state, used instead below, has seen that answer.
+  if (stored && curN.review && curN.review.memoryState &&
+      (now - +cur.t7) / 86400 > curN.review.elapsedDays + 2) stored = false;
   if (curKind === "new") {
     prev = null; // also after "Reset": a stored state from before no longer applies
-  } else if (cur.s7 !== undefined && cur.f7 !== undefined && cur.d7 !== undefined && cur.t7 !== undefined) {
+  } else if (stored) {
     prev = { s: +cur.s7, f: +cur.f7, d: +cur.d7 };
     elapsed = Math.max(0, (now - +cur.t7) / 86400);
   } else {
@@ -66,7 +96,20 @@
     if (curReview) elapsed = Math.max(0, curReview.elapsedDays);
     else if (curN.learning) elapsed = (curN.learning.elapsedSecs || 0) / 86400;
   }
-  function rnd(x) { return +x.toPrecision(5); }
+  // Anki refuses an answer whose customData is over 100 bytes (UTF-8, as
+  // serialized). Other tools keep keys there too (FSRS Helper adds "v"), so
+  // store with fewer digits if needed, and leave our keys out as a last resort:
+  // the next answer then starts again from Anki's own data.
+  function utf8len(str) { return encodeURIComponent(str).replace(/%[0-9A-F]{2}/gi, "x").length; }
+  function storeState(cd, st) {
+    var digits = [5, 4, 3];
+    for (var i = 0; i < digits.length; i++) {
+      cd.s7 = +st.s.toPrecision(digits[i]); cd.f7 = +st.f.toPrecision(digits[i]);
+      cd.d7 = +st.d.toPrecision(digits[i]); cd.t7 = now;
+      if (utf8len(JSON.stringify(cd)) <= 100) return;
+    }
+    delete cd.s7; delete cd.f7; delete cd.d7; delete cd.t7;
+  }
 
   // Anki-like fuzz, deterministic per card via ctx.seed.
   function fuzz(ivl) {
@@ -78,7 +121,7 @@
       delta += r[2] * Math.max(Math.min(ivl, r[1]) - r[0], 0);
     }
     var lo = Math.max(2, Math.round(ivl - delta)), hi = Math.round(ivl + delta);
-    var x = Math.sin((ctx.seed || 0) + 1) * 10000; x = x - Math.floor(x);
+    var x = Math.sin(seed + 1) * 10000; x = x - Math.floor(x);
     return Math.floor(lo + x * (hi - lo + 1));
   }
 
@@ -126,7 +169,7 @@
     var nm = names[i], rating = i + 1;
     var next = FSRS7.step(w, prev, elapsed, rating);
     var cd = customData[nm];
-    cd.s7 = rnd(next.s); cd.f7 = rnd(next.f); cd.d7 = rnd(next.d); cd.t7 = now;
+    storeState(cd, next);
 
     var h = holder(states[nm]);
     if (!h) continue;
@@ -161,4 +204,4 @@
   if (days.hard && days.good && days.good.ivl <= days.hard.ivl) days.good.ivl = Math.min(days.hard.ivl + 1, maxIvl);
   if (days.good && days.easy && days.easy.ivl <= days.good.ivl) days.easy.ivl = Math.min(days.good.ivl + 1, maxIvl);
   for (var key in days) days[key].st.scheduledDays = days[key].ivl;
-})();
+}
