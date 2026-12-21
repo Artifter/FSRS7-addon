@@ -20,7 +20,7 @@ from aqt.qt import (
 from aqt.utils import askUser, showInfo, showWarning, tooltip
 
 from . import collection_ops as ops
-from . import helper_compat, log_snapshot, optimizer
+from . import helper_compat, log_snapshot, optimizer, settings_record
 from .settings_dialog import SettingsDialog
 
 ADDON_MODULE = __name__
@@ -36,6 +36,7 @@ def get_config():
 
 def blocked_by_newer_version():
     """Changing settings here would replace the newer script of another computer."""
+    prepare_change()
     if not ops.newer_elsewhere(mw.col):
         return False
     showWarning(NEWER_ELSEWHERE)
@@ -66,6 +67,7 @@ def _all_params(cfg):
 def apply_settings(cfg):
     before = get_config()
     ops.save_settings(mw.col, cfg)
+    remember_settings()
     if not cfg["enabled"]:
         tooltip("FSRS-7 is off. Sync to turn it off on your other devices." if before["enabled"]
                 else "FSRS-7 settings saved.")
@@ -146,6 +148,7 @@ def on_optimize():
                 if r["deck"] == target:
                     r["params"] = w
         ops.save_settings(mw.col, cfg2)
+        remember_settings()
         if askUser(f"New FSRS-7 parameters saved for {target} (log loss {before:.4f} → {after:.4f}, "
                    f"{n} reviews).\n\nRecompute every card's FSRS-7 state with them now? This "
                    "never overrides answers given on devices that haven't synced yet."):
@@ -194,6 +197,7 @@ def run_rebuild(ask=True, reschedule=False):
     cfg = get_config()
     if cfg["enabled"] and not ops.installed_in_collection(mw.col):
         ops.save_settings(mw.col, cfg)  # first use: switch the scheduler on as well
+        remember_settings()
 
     def done(out):
         msg = f"FSRS-7 states rebuilt for {out.count} cards."
@@ -226,7 +230,9 @@ def on_resume():
 def on_pause():
     if askUser("Pause FSRS-7? Anki's own scheduler takes over on every device after the next sync. "
                "The FSRS-7 card states are kept, so you can resume later."):
+        prepare_change()
         ops.pause(mw.col, undoable=True)
+        remember_settings()
         mw.update_undo_actions()
         tooltip("FSRS-7 paused.")
 
@@ -259,16 +265,19 @@ class RemoveDialog(QDialog):
 
 
 def run_remove(intro=""):
+    prepare_change()
     d = RemoveDialog(mw, intro)
     if not d.exec():
         return False
     repair, forget = d.repair.isChecked(), d.forget.isChecked()
 
     def done(out):
+        remember_settings()
         showInfo(
             f"FSRS-7 removed from this collection: {out.cards} cards cleaned"
             + (f", {out.memory_fixed} memory states restored" if out.memory_fixed else "")
-            + ".\nSync now so your other devices stop using FSRS-7.\n\n"
+            + ".\nSync now, then sync your other devices before you study on them. Otherwise they can "
+            "bring FSRS-7 back. While the add-on is installed, it notices that and removes it again.\n\n"
             "To go back to FSRS-6: Deck Options › FSRS, Optimize, tick “Reschedule cards on change”, Save."
         )
 
@@ -314,6 +323,7 @@ def wrap_toggle_enabled():
                        "(Card states are kept. To take everything out, use Tools › FSRS-7 Sync › "
                        "Remove FSRS-7 from collection.)"):
                 ops.pause(mw.col)
+                remember_settings()
         return original(module, enable)
 
     mgr.toggleEnabled = toggle
@@ -402,10 +412,14 @@ def reset_upkeep():
 reset_upkeep()
 
 
-def _snapshot_path():
-    """What the review log looked like last time, kept on this computer only."""
+def _user_file(kind, ending):
+    """A file of this profile that stays on this computer."""
     name = hashlib.sha1((mw.pm.name or "").encode("utf-8")).hexdigest()[:12]
-    return os.path.join(mw.addonManager.addonsFolder(addon_id()), "user_files", f"history_{name}.bin")
+    return os.path.join(mw.addonManager.addonsFolder(addon_id()), "user_files", f"{kind}_{name}.{ending}")
+
+
+def _snapshot_path():
+    return _user_file("history", "bin")  # what the review log looked like last time
 
 
 def run_upkeep(thorough=False):
@@ -419,8 +433,10 @@ def run_upkeep(thorough=False):
     Looking runs in the background; only our customData keys are written,
     conflict-safe (see ops.save_derived)."""
     col = mw.col
-    if col is None:
+    if not may_write():
         return
+    if not _session["settled"]:
+        settle_settings()
     if _upkeep["running"]:
         _upkeep["again"] = thorough or bool(_upkeep["again"])
         return
@@ -483,15 +499,6 @@ def run_upkeep(thorough=False):
     QueryOp(parent=mw, op=detect, success=detected).failure(failed).run_in_background()
 
 
-def after_sync():
-    follow_deck_names()
-    run_upkeep(thorough=True)
-
-
-def on_sync_did_finish():
-    QTimer.singleShot(500, after_sync)
-
-
 QUICK_CHECK_EVERY_SECS = 60
 
 
@@ -506,13 +513,13 @@ def follow_deck_names():
     """Deck rules keep working after their deck is renamed or moved. Becomes part
     of the rename's own undo step."""
     col = mw.col
-    if col is None or col.db is None:
+    if not may_write():
         return
     cfg = get_config()
     if not cfg["decks"] or not ops.link_decks(col, cfg) or ops.newer_elsewhere(col):
         return
     status = col.undo_status()
-    ops.save_settings(col, cfg, undoable=bool(status.undo))
+    ops.save_settings(col, cfg, undoable=bool(status.undo), by_user=False)
     if status.undo:
         col.merge_undo_entries(status.last_step)
 
@@ -588,28 +595,160 @@ def patch_fsrs_helper():
     return patched
 
 
-def on_profile_open():
+# ---------------------------------------------------------------- settings and sync
+# Anki lets the collection that changed last replace all settings on the other
+# side. So nothing may change this collection on its own before its first sync,
+# and after every sync the settings are compared with this computer's copy.
+
+_session = {}
+
+
+def reset_session():
+    _session.clear()
+    _session.update(synced=False, syncing=False, sync_failed=False, settled=False, warned=False,
+                    mod=mw.col.db.scalar("select mod from col") if mw.col else None)
+
+
+def may_write():
+    """Whether automatic changes are safe: this collection was synced since Anki
+    started or never is, or it counts as changed anyway because you used it."""
+    if mw.col is None or mw.col.db is None or _session["syncing"]:
+        return False
+    return (_session["synced"] or not mw.pm.sync_auth()
+            or mw.col.db.scalar("select mod from col") != _session["mod"])
+
+
+def _record_path():
+    return _user_file("settings", "json")
+
+
+def remember_settings():
+    """Keep this computer's copy in step after a change made here."""
+    cfg = mw.col.get_config(ops.CONFIG_KEY, None)
+    if cfg:
+        try:
+            settings_record.save(_record_path(), cfg)
+        except OSError as e:
+            print("FSRS-7 Sync: couldn't save", _record_path(), e)
+
+
+def check_settings():
+    """Put things right if a sync replaced the settings with older ones.
+    Returns what to tell the user, or None."""
     col = mw.col
-    reset_upkeep()
-    mw.pm.profile.pop("fsrs7SyncRevlogBaseline", None)  # from earlier versions
-    if ops.newer_elsewhere(col):
-        showWarning(NEWER_ELSEWHERE)
-        patch_fsrs_helper()
+    mine, theirs = settings_record.load(_record_path()), col.get_config(ops.CONFIG_KEY, None)
+    if mine is None or ops.from_newer_version(mine):
+        return None
+    how = settings_record.compare(mine, theirs)
+    if how == "older":
+        ops.restore_settings(col, mine)
+        return ("A sync brought back older FSRS-7 settings, probably because another device was used before "
+                f"it had synced. Your newer settings are in place again: "
+                f"{settings_record.differences(mine, theirs)}.")
+    if how == "both":
+        ours_later = settings_record.when(mine) > settings_record.when(theirs)
+        if askUser(
+                "The FSRS-7 settings were changed on two computers, and Anki can't combine them.\n\n"
+                f"This computer: {settings_record.differences(mine, theirs)}.\n"
+                f"Other computer: {settings_record.differences(theirs, mine)}.\n\n"
+                f"The change on {'this' if ours_later else 'the other'} computer is the later one. "
+                "Keep the settings of this computer?", defaultno=not ours_later):
+            ops.save_settings(col, mine, based_on=[settings_record.lineage(mine)])
+            return "The FSRS-7 settings of this computer are in place."
+    return None
+
+
+def offer_sync(text):
+    if askUser(text + "\n\nSync again now, so your other devices get them too? Sync those devices as well "
+               "before you study on them."):
+        mw.on_sync_button_clicked()
+
+
+def prepare_change():
+    """Before you change something: if there was no sync yet, at least don't build
+    on settings that are older than this computer's copy."""
+    if not _session["settled"] and not ops.newer_elsewhere(mw.col):
+        text = check_settings()
+        remember_settings()
+        if text:
+            showInfo(text)
+
+
+def settle_settings():
+    """After the first sync (or at once without one): bring the settings and the
+    synced script up to date with this version of the add-on."""
+    col = mw.col
+    if not may_write():
         return
+    _session["settled"] = True
+    if ops.newer_elsewhere(col):
+        if not _session["warned"]:
+            _session["warned"] = True
+            showWarning(NEWER_ELSEWHERE)
+        return
+    text = check_settings()
     needs_repair = ops.migrate(col)
     saved = col.get_config(ops.CONFIG_KEY, None)
     if saved and ops.validate(get_config()) is None:
-        ops.save_settings(col, get_config())  # keep the synced script in step with this version
-    if needs_repair:
+        ops.save_settings(col, get_config(), by_user=False)
+    remember_settings()
+    if needs_repair and not _session.get("repair_asked"):
+        _session["repair_asked"] = True
         if askUser("FSRS-7 Sync was updated. Version 1 wrote FSRS-7 values into Anki's own "
                    "memory states. This version leaves them to Anki.\n\nRestore Anki's own memory "
                    "states now (computed by Anki from your review history)?"):
             CollectionOp(mw, ops.repair_memory_states).success(
                 lambda out: tooltip(f"{out.count} memory states restored.")).run_in_background()
-    patch_fsrs_helper()
     if saved and saved.get("enabled"):
         warn_other_scheduler()
+    if text and saved.get("removed"):
+        # cards answered meanwhile got FSRS-7 states again
+        CollectionOp(mw, lambda col: ops.remove_from_collection(col, by_user=False)).success(
+            lambda out: offer_sync(text)).run_in_background()
+    elif text:
+        offer_sync(text)
+
+
+def on_sync_will_start():
+    _session.update(syncing=True, sync_failed=False)
+
+
+def watch_sync_errors():
+    """`sync_did_finish` also runs when a sync failed; remember when one did."""
+    import aqt.sync
+
+    original = getattr(aqt.sync, "handle_sync_error", None)
+    if original is not None:
+        def handle_sync_error(*args, **kwargs):
+            _session["sync_failed"] = True
+            return original(*args, **kwargs)
+        aqt.sync.handle_sync_error = handle_sync_error
+
+
+def on_sync_did_finish():
+    _session["syncing"] = False
+    if not _session["sync_failed"]:
+        _session["synced"] = True
+        QTimer.singleShot(500, after_sync)
+
+
+def after_sync():
+    settle_settings()
+    run_upkeep(thorough=True)
+
+
+def on_profile_open():
+    reset_upkeep()
+    reset_session()
+    mw.pm.profile.pop("fsrs7SyncRevlogBaseline", None)  # from earlier versions
+    patch_fsrs_helper()
+    settle_settings()
     QTimer.singleShot(3000, lambda: run_upkeep(thorough=True))
+
+
+def on_undo(changes):
+    if _session["settled"]:
+        remember_settings()  # undoing Pause or Remove is a change made here too
 
 
 def setup_menu():
@@ -650,8 +789,12 @@ def setup_menu():
 
 setup_menu()
 wrap_toggle_enabled()
+watch_sync_errors()
+reset_session()
 gui_hooks.profile_did_open.append(on_profile_open)
+gui_hooks.sync_will_start.append(on_sync_will_start)
 gui_hooks.sync_did_finish.append(on_sync_did_finish)
+gui_hooks.state_did_undo.append(on_undo)
 gui_hooks.state_did_change.append(on_state_change)
 gui_hooks.operation_did_execute.append(on_operation)
 gui_hooks.reviewer_did_show_question.append(on_question)

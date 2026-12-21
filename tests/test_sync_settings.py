@@ -1,0 +1,351 @@
+"""Settings and Anki's sync: whichever collection changed last replaces all settings
+of the other. Computers running the add-on's own code and a phone without it sync
+through Anki's own sync server.
+
+    QT_QPA_PLATFORM=offscreen python tests/test_sync_settings.py ADDON_DIR
+
+Needs: pip install anki aqt pyqt6 pyqt6-webengine.
+"""
+import importlib.util
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import types
+
+ADDON = os.path.abspath(sys.argv[1])
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
+
+from anki.collection import Collection  # noqa: E402
+from anki.scheduler_pb2 import CardAnswer  # noqa: E402
+import aqt  # noqa: E402
+from aqt.qt import QApplication, QMainWindow, QMenu  # noqa: E402
+
+app = QApplication([])
+checks = 0
+
+
+def check(cond, msg):
+    global checks
+    if not cond:
+        raise AssertionError(msg)
+    checks += 1
+
+
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    PORT = s.getsockname()[1]
+USERS = [f"user{i}" for i in range(14)]
+server = subprocess.Popen(
+    [sys.executable, "-m", "anki.syncserver"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    env=dict(os.environ, SYNC_BASE=tempfile.mkdtemp(), SYNC_HOST="127.0.0.1", SYNC_PORT=str(PORT),
+             **{f"SYNC_USER{i + 1}": f"{u}:pw" for i, u in enumerate(USERS)}))
+for _ in range(100):
+    try:
+        socket.create_connection(("127.0.0.1", PORT), timeout=0.2).close()
+        break
+    except OSError:
+        time.sleep(0.1)
+
+
+class Device:
+    """A phone: Anki without the add-on."""
+
+    def __init__(self, user):
+        self.col = Collection(os.path.join(tempfile.mkdtemp(), "c.anki2"))
+        self.auth = self.col.sync_login(user, "pw", f"http://127.0.0.1:{PORT}/")
+
+    def sync(self):
+        time.sleep(0.02)  # change times are in ms
+        out = self.col.sync_collection(self.auth, False)
+        if out.required:
+            upload = self.col.card_count() > 0
+            self.col.close_for_full_sync()
+            self.col.full_upload_or_download(auth=self.auth, server_usn=out.server_media_usn, upload=upload)
+            self.col.reopen(after_full_sync=True)
+        time.sleep(0.02)
+
+    def study(self):
+        """Answer a card like the reviewer; with FSRS-7 the script stores a state."""
+        c = self.col.sched.getCard()
+        c.start_timer()
+        states = self.col._backend.get_scheduling_states(c.id)
+        if "FSRS7_CONFIG" in (self.col.get_config("cardStateCustomizer") or ""):
+            states.good.custom_data = json.dumps({"s7": 4.0, "f7": 3.0, "d7": 5.0, "t7": int(time.time())})
+        self.col.sched.answer_card(self.col.sched.build_answer(card=c, states=states, rating=CardAnswer.GOOD))
+        return c.id
+
+    def retention(self):
+        return (self.col.get_config("fsrs7SyncConfig") or {}).get("retention")
+
+    def on(self):
+        return "FSRS7_CONFIG" in (self.col.get_config("cardStateCustomizer") or "")
+
+    def mod(self):
+        return self.col.db.scalar("select mod from col")
+
+
+class Computer(Device):
+    """Anki with the add-on: its real code, with a stand-in for Anki's window."""
+
+    count = 0
+
+    def __init__(self, user):
+        super().__init__(user)
+        Computer.count += 1
+        self.mw = mw = QMainWindow()
+        folder = tempfile.mkdtemp()
+        mw.col, mw.update_undo_actions = self.col, lambda: None
+        mw.form = types.SimpleNamespace(menuTools=QMenu())
+        mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: self.auth)
+        mw.addonManager = types.SimpleNamespace(
+            addonFromModule=lambda m: m, addon_meta=lambda m: None, toggleEnabled=None, allAddons=lambda: [],
+            addonsFolder=lambda m=None: folder)
+        mw.on_sync_button_clicked = self.sync
+        aqt.mw = mw
+        name = f"fsrs7_pc{Computer.count}"
+        spec = importlib.util.spec_from_file_location(name, os.path.join(ADDON, "__init__.py"),
+                                                      submodule_search_locations=[ADDON])
+        self.addon = sys.modules[name] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.addon)
+        self.ops, self.said, self.asked, self.answer = self.addon.ops, [], [], True
+        a, outer = self.addon, self
+
+        class Op:
+            def __init__(self, parent, op, success=None):
+                self.op, self.ok = op, success
+
+            def success(self, fn):
+                self.ok = fn
+                return self
+
+            def failure(self, fn):
+                return self
+
+            def run_in_background(self, **k):
+                self.ok(self.op(outer.col))
+
+        a.CollectionOp = a.QueryOp = Op
+        a.askUser = lambda text, **k: self.asked.append((text, k)) or self.answer
+        a.showInfo = a.showWarning = lambda text, **k: self.said.append(text)
+        a.tooltip = lambda text, **k: None
+
+    def start(self, sync=True):
+        """Start Anki: add-ons open the profile first, then Anki syncs."""
+        self.addon.on_profile_open()
+        self.addon.on_state_change("deckBrowser", "startup")
+        self.addon.run_upkeep(thorough=True)
+        if sync:
+            self.sync()
+
+    def sync(self):
+        self.addon.on_sync_will_start()
+        super().sync()
+        self.addon.on_sync_did_finish()
+        self.addon.after_sync()  # what its timer does
+
+    def change(self, **settings):
+        self.addon.apply_settings(dict(self.addon.get_config(), **settings))
+        time.sleep(0.02)
+
+    def quiet(self):
+        """Nothing asked or said since the last call."""
+        was, self.asked[:], self.said[:] = (list(self.asked), list(self.said)), [], []
+        return was == ([], [])
+
+
+def household(user, computers=1):
+    pc, phone = Computer(user), Device(user)
+    pc.col.set_config("fsrs", True)
+    for i in range(12):
+        n = pc.col.new_note(pc.col.models.by_name("Basic"))
+        n["Front"] = str(i)
+        pc.col.add_note(n, 1)
+    pc.start()
+    pc.change(retention=0.8)
+    pc.sync()
+    others = [Computer(user) for _ in range(computers - 1)]
+    for d in [phone] + others:
+        d.sync()
+    check(all(d.retention() == 0.8 and d.on() for d in [pc, phone] + others), "everyone starts the same")
+    check(all(d.quiet() for d in [pc] + others), "without questions")
+    return [pc, phone] + others
+
+
+users = iter(USERS)
+try:
+    # ---- the problem itself: a phone used before it synced
+    pc, phone = household(next(users))
+    pc.change(retention=0.9)
+    pc.sync()
+    phone.study()
+    phone.sync()
+    Device.sync(pc)  # Anki alone
+    check(pc.retention() == 0.8, "Anki brings the old settings back")
+    pc.sync()  # with the add-on
+    check(pc.retention() == 0.9 and '"retention": 0.9' in pc.col.get_config("cardStateCustomizer"), "put right")
+    text = pc.asked[0][0]
+    check("older FSRS-7 settings" in text and "desired retention 90.0% instead of 80.0%" in text and len(pc.asked) == 1, text)
+    phone.sync()
+    check(phone.retention() == 0.9 and phone.on(), "and the phone gets them")
+    pc.quiet()
+    pc.sync()
+    phone.study()
+    phone.sync()
+    pc.sync()
+    check(pc.quiet() and pc.retention() == 0.9, "then all is calm")
+    print("a phone brings older settings back: noticed, restored, passed on")
+
+    # ---- the same for Pause, and for Remove with the states of cards answered meanwhile
+    pc, phone = household(next(users))
+    pc.addon.on_pause()
+    pc.quiet()
+    pc.sync()
+    phone.study()
+    phone.sync()
+    pc.sync()
+    check(not pc.on() and "FSRS-7 off" in pc.asked[0][0], pc.asked)
+    phone.sync()
+    check(not phone.on(), "paused everywhere")
+    for forget in (False, True):
+        pc, phone = household(next(users))
+        phone.study()
+        phone.sync()
+        pc.sync()
+        mine = pc.col.get_config("fsrs7SyncConfig")
+        pc.addon.RemoveDialog = lambda *a: types.SimpleNamespace(
+            exec=lambda: True, repair=types.SimpleNamespace(isChecked=lambda: False),
+            forget=types.SimpleNamespace(isChecked=lambda: forget))
+        pc.addon.on_remove()
+        left = pc.col.get_config("fsrs7SyncConfig")
+        check(("params" in left) != forget and not left["enabled"], f"settings kept or forgotten: {list(left)}")
+        pc.quiet()
+        pc.sync()
+        cid = phone.study()
+        phone.sync()
+        Device.sync(pc)
+        check(pc.on() and "s7" in pc.col.get_card(cid).custom_data, "FSRS-7 is back after Remove")
+        pc.sync()
+        check(not pc.on() and not pc.col.db.scalar("select count() from cards where data like '%s7%'"), "removed again")
+        check("FSRS-7 removed" in pc.asked[0][0], pc.asked)
+        phone.sync()
+        check(not phone.on() and not phone.col.db.scalar("select count() from cards where data like '%s7%'"), "on the phone too")
+        pc.quiet()
+        pc.start()
+        check(not pc.on() and pc.quiet(), "and it stays that way")
+    print("a phone brings FSRS-7 back after Pause or Remove: stopped again")
+
+    # ---- starting Anki doesn't make a computer's old settings the newest
+    pc, phone, second = household(next(users), 2)
+    script = second.col.get_config("cardStateCustomizer")
+    second.col.set_config("cardStateCustomizer", script.replace("// FSRS-7 core", "// older FSRS-7 core"))
+    n = second.col.new_note(second.col.models.by_name("Basic"))
+    n["Front"] = "x"
+    second.col.add_note(n, 1)
+    second.sync()  # everyone has a script an older add-on version wrote
+    phone.sync()
+    Device.sync(pc)
+    pc.quiet(), second.quiet()
+    pc.change(retention=0.93)
+    pc.sync()
+    # an add-on update on the second computer: new script to write, states to fill in
+    second.col.set_config("cardStateCustomizer", script.replace("// FSRS-7 core", "// older FSRS-7 core"))
+    second.col.db.execute("update col set mod = ls")
+    before = second.mod()
+    second.addon.on_profile_open()
+    second.addon.on_state_change("deckBrowser", "startup")
+    second.addon.run_upkeep(thorough=True)
+    check(second.mod() == before and "older FSRS-7 core" in second.col.get_config("cardStateCustomizer"),
+          "nothing is written before the first sync")
+    second.sync()
+    check(second.retention() == 0.93 and "older FSRS-7 core" not in second.col.get_config("cardStateCustomizer"),
+          "then the newer settings arrive")
+    pc.sync()
+    check(pc.retention() == 0.93 and pc.quiet() and second.quiet(), "nobody lost anything")
+    # a failed sync isn't a sync ...
+    second.addon.on_profile_open()
+    second.addon.on_sync_will_start()
+    check(not second.addon.may_write(), "nothing is written during a sync")
+    aqt.sync.showWarning = aqt.sync.showInfo = lambda *a, **k: None
+    try:
+        aqt.sync.handle_sync_error(second.mw, Exception("offline"))
+    except Exception:  # noqa: BLE001  (Anki's own message needs its real window)
+        pass
+    second.addon.on_sync_did_finish()
+    check(not second.addon.may_write(), "nor after a failed one")
+    second.study()  # ... but once you study, Anki counts the collection as changed anyway
+    check(second.addon.may_write(), "offline use isn't blocked")
+    print("starting Anki waits for the first sync before changing anything")
+
+    # ---- an unsynced second computer that was used brings old settings; its own add-on follows
+    pc, phone, second = household(next(users), 2)
+    pc.change(retention=0.95)
+    pc.sync()
+    second.start(sync=False)
+    second.study()
+    second.sync()
+    check(second.retention() == 0.8 and second.quiet(), "the second computer can't know yet")
+    pc.sync()
+    check(pc.retention() == 0.95 and len(pc.asked) == 1, pc.asked)
+    second.sync()
+    check(second.retention() == 0.95 and second.quiet(), "follows without a question")
+
+    # ---- changed on two computers
+    # `first` syncs its change before or after `second` makes one; whose settings the
+    # sync replaced has to ask
+    for overlap in (False, True):
+        for keep in (True, False):
+            first, phone, second = household(next(users), 2)
+            first.change(retention=0.95)
+            if not overlap:
+                first.sync()
+            second.change(maxInterval=100)
+            if overlap:
+                first.sync()
+            asks, other = (second, first) if overlap else (first, second)
+            asks.answer = keep
+            second.sync()
+            first.sync()
+            text, how = asks.asked[0]
+            mine, theirs = ("maximum interval 100 days", "95.0% instead of 80.0%")[::1 if overlap else -1]
+            check("changed on two computers" in text and mine in text.split("Other computer")[0]
+                  and theirs in text.split("Other computer")[1], text)
+            check(f"on {'this' if overlap else 'the other'} computer is the later" in text
+                  and how["defaultno"] != overlap, (text, how))
+            want = (0.95, 36500) if (asks is first) == keep else (0.8, 100)
+            for d in (second, phone, first, second, phone):
+                d.sync()
+            for d in (first, second, phone):
+                cfg = d.col.get_config("fsrs7SyncConfig")
+                check((cfg["retention"], cfg["maxInterval"]) == want,
+                      f"overlap={overlap} keep={keep}: {cfg['retention']} {cfg['maxInterval']}")
+            check(other.quiet() and len(asks.asked) == 1 + keep, f"asked once, on one computer {asks.asked}")
+    print("changes on two computers: asked once, both follow")
+
+    # ---- undoing Pause is a change too
+    pc, phone = household(next(users))
+    pc.addon.on_pause()
+    pc.col.undo()
+    pc.addon.on_undo(None)
+    pc.quiet()
+    pc.sync()
+    phone.study()
+    phone.sync()
+    pc.sync()
+    check(pc.on() and pc.quiet(), "undone Pause isn't repeated")
+
+    # ---- without the local copy (new computer, deleted files): what the collection says
+    os.remove(pc.addon._record_path())
+    pc.start()
+    check(pc.on() and pc.quiet() and os.path.exists(pc.addon._record_path()), "copy made again")
+    with open(pc.addon._record_path(), "w") as f:
+        f.write("{broken")
+    pc.start()
+    check(pc.on() and pc.quiet() and json.load(open(pc.addon._record_path()))["enabled"], "unreadable copy replaced")
+finally:
+    server.terminate()
+print(f"SYNC SETTINGS OK ({checks} checks)")

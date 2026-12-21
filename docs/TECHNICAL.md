@@ -65,11 +65,27 @@ past its previous value, so an answer from a device that hasn't synced yet alway
 wins. **Rebuild** and **Remove** save normally and can be undone, so sync your other
 devices before using them. Rebuild leaves overdue cards that stay due on their date.
 
+## Settings and sync
+Anki doesn't merge settings. The collection that was changed last replaces all
+settings on the other side, including the FSRS-7 script. A phone used before it has
+synced can therefore bring older settings back, or FSRS-7 itself after Pause or Remove.
+
+- **Noticing it:** every change gets an id, and the settings list the changes they are
+  built on. Each computer keeps a copy in `user_files`. If a sync brings settings its
+  copy is built on, they are older: the add-on restores the copy and offers to sync
+  again. If two computers made separate changes, it asks once which to keep.
+- **Not causing it:** changes the add-on makes on its own (a new script after an update,
+  card repairs) wait for the first successful sync after Anki starts. Without a sync
+  account, or once you have studied anyway, they don't wait.
+
+Only a computer with the add-on can do this. If FSRS-7 comes back after you deleted the
+add-on, remove its block from the custom scheduling field as described above.
+
 ## Several computers
 The synced script carries a version number. A computer with an older add-on doesn't
 replace a newer script: it asks you to update, and until then only Pause and Remove
-work there. Versions before this protection (December 2026) don't know about it, so
-update every computer once.
+work there. Versions before 21 December 2026 don't know about this, so update every
+computer once.
 
 ## FSRS Helper
 Helper's Reschedule, Easy Days and Disperse siblings get FSRS-7's interval, and
@@ -89,7 +105,7 @@ add-on offers to restore the values Anki computes from your review history.
 
 ## Tests
 Most need `pip install anki` and node;
-the last three also need `aqt pyqt6 pyqt6-webengine` and
+the last five also need `aqt pyqt6 pyqt6-webengine` and
 `QT_QPA_PLATFORM=offscreen`.
 
 ```
@@ -100,7 +116,9 @@ node   tests/test_script.js .          # the scheduler script on its own
 python tests/test_e2e.py .             # real Anki backend, install to removal
 python tests/test_sync_conflict.py .   # two devices and Anki's sync server
 python tests/replay_check.py . DATA    # replay review logs, check every decision
+python tests/test_sync_settings.py .   # settings on several devices and a phone
 python tests/test_ui.py .              # menus, dialogs, automatic upkeep
 python tests/test_real_anki.py .       # the real Anki app and its reviewer
+python tests/test_real_sync.py .       # the real app and its sync at startup
 python tests/test_helper_compat.py . HELPER_DIR   # FSRS Helper's own code
 ```

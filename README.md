@@ -51,13 +51,17 @@ maximum before an exam.
   scheduled your last answer. If it should have but didn't, you get a message.
 - **FSRS Helper works alongside it.** Install this add-on on every computer that
   has FSRS Helper, or Helper will put cards back on FSRS-6 dates.
+- **After changing settings, sync your phone before you study on it.** Otherwise Anki
+  lets the phone's older settings win. The add-on notices that at its next sync, puts
+  your newer settings back and tells you.
 - **Several computers?** Update the add-on on all of them.
 
 ## Removing it
 Your notes, past reviews and Anki's own FSRS data are never changed, so you can go
 back at any time:
 
-1. **Tools › FSRS-7 Sync › Remove FSRS-7 from collection…**, then sync.
+1. **Tools › FSRS-7 Sync › Remove FSRS-7 from collection…**, then sync all your
+   devices before you study on them or delete the add-on.
 2. In Deck Options, optimize FSRS, tick **Reschedule cards on change** and save.
 
 To stop only for a while, use **Pause**.

@@ -21,7 +21,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from . import fsrs7, history, log_snapshot
+from . import fsrs7, history, log_snapshot, settings_record
 
 ADDON_DIR = os.path.dirname(__file__)
 CONFIG_KEY = "fsrs7SyncConfig"
@@ -29,7 +29,7 @@ SCRIPT_KEY = "cardStateCustomizer"
 BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
 END = "// ==== END FSRS7-SYNC ===="
 CD_KEYS = ("s7", "f7", "d7", "t7")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
 SCRIPT_VERSION = 1
@@ -171,12 +171,21 @@ def installed_in_collection(col):
     return BEGIN in (col.get_config(SCRIPT_KEY, "") or "")
 
 
-def save_settings(col, cfg, undoable=False):
+def save_settings(col, cfg, undoable=False, by_user=True, based_on=()):
     """Write the settings and make the synced script match them: our block in
-    front of the user's own scheduling code when FSRS-7 is on, no block when off."""
+    front of the user's own scheduling code when FSRS-7 is on, no block when off.
+    `by_user`: a change that counts as newer than what other devices have, not
+    just upkeep. `based_on`: lineages of other versions it settles."""
+    saved = col.get_config(CONFIG_KEY, None)
     cfg = dict(cfg, schemaVersion=SCHEMA_VERSION, scriptVersion=SCRIPT_VERSION)
+    if cfg.get("enabled"):
+        cfg.pop("removed", None)
     link_decks(col, cfg)
-    if cfg != col.get_config(CONFIG_KEY, None):
+    if by_user and (based_on or settings_record.content(cfg) != settings_record.content(saved)):
+        cfg["revision"] = settings_record.changed(settings_record.lineage(saved), *based_on)
+    else:
+        cfg["revision"] = settings_record.lineage(cfg)
+    if cfg != saved:
         col.set_config(CONFIG_KEY, cfg, undoable=undoable)
     script = col.get_config(SCRIPT_KEY, "") or ""
     new = strip_block(script)
@@ -192,18 +201,28 @@ def pause(col, undoable=False):
     if BEGIN in script:
         col.set_config(SCRIPT_KEY, strip_block(script), undoable=undoable)
     saved = col.get_config(CONFIG_KEY, None)
-    if saved is not None:
-        col.set_config(CONFIG_KEY, dict(saved, enabled=False), undoable=undoable)
+    if saved is not None and saved.get("enabled", True):
+        col.set_config(CONFIG_KEY, dict(
+            saved, enabled=False, revision=settings_record.changed(settings_record.lineage(saved))), undoable=undoable)
+
+
+def restore_settings(col, cfg):
+    """Put this computer's copy of the settings back after a sync replaced them
+    with older ones. The user's own scheduling code stays as the sync left it."""
+    col.set_config(CONFIG_KEY, cfg)
+    save_settings(col, cfg, by_user=False)
+
+
+def from_newer_version(cfg):
+    return cfg.get("scriptVersion", 0) > SCRIPT_VERSION or cfg.get("schemaVersion", 0) > SCHEMA_VERSION
 
 
 def newer_elsewhere(col):
     """True if another computer set this collection up with a newer version of the
     add-on, whose script and settings this version must not overwrite."""
     found = re.search(re.escape(VERSION_LINE) + r"(\d+)", col.get_config(SCRIPT_KEY, "") or "")
-    saved = col.get_config(CONFIG_KEY, None) or {}
     return ((found is not None and int(found.group(1)) > SCRIPT_VERSION)
-            or saved.get("scriptVersion", 0) > SCRIPT_VERSION
-            or saved.get("schemaVersion", 0) > SCHEMA_VERSION)
+            or from_newer_version(col.get_config(CONFIG_KEY, None) or {}))
 
 
 def link_decks(col, cfg):
@@ -656,14 +675,15 @@ def repair_memory_states(col):
     return SimpleNamespace(changes=col.merge_undo_entries(undo), count=len(changed))
 
 
-def remove_from_collection(col, repair_memory=False, forget_settings=False):
+def remove_from_collection(col, repair_memory=False, forget_settings=False, by_user=True):
     """Undo everything the add-on put into the collection. One undo step.
 
     - our block is cut out of the custom scheduling script (your own code stays
       byte for byte);
     - s7/f7/d7/t7 are removed from customData (other keys stay);
-    - settings are switched off but kept (they hold your optimized parameters),
-      unless forget_settings;
+    - settings are switched off but kept (they hold your optimized parameters);
+      with forget_settings only a note stays that FSRS-7 was removed, so that
+      other computers with the add-on don't bring it back;
     - repair_memory: also restore Anki's own memory states (only needed after
       version 1 of the add-on).
     Review log, notes and every other card field are not touched.
@@ -685,11 +705,13 @@ def remove_from_collection(col, repair_memory=False, forget_settings=False):
         col.set_config(SCRIPT_KEY, strip_block(script), undoable=True)
     saved = col.get_config(CONFIG_KEY, None)
     if saved is not None:
+        cfg = dict(saved, enabled=False, removed=True, memoryRepairNeeded=False)
         if forget_settings:
-            col.remove_config(CONFIG_KEY)  # not undoable in Anki
-        else:
-            col.set_config(CONFIG_KEY, dict(saved, enabled=False, memoryRepairNeeded=False),
-                           undoable=True)
+            cfg = {k: v for k, v in cfg.items() if k not in settings_record.content(DEFAULT_CONFIG) or k == "enabled"}
+        if by_user:
+            cfg["revision"] = settings_record.changed(settings_record.lineage(saved))
+        if cfg != saved:
+            col.set_config(CONFIG_KEY, cfg, undoable=True)
     if changed:
         col.update_cards(changed)
     return SimpleNamespace(
@@ -726,7 +748,7 @@ def migrate(col):
     cfg["schemaVersion"] = SCHEMA_VERSION
     col.set_config(CONFIG_KEY, cfg)
     if version < 2 and cfg.get("enabled"):
-        save_settings(col, cfg)
+        save_settings(col, cfg, by_user=False)
     return bool(cfg.get("memoryRepairNeeded"))
 
 

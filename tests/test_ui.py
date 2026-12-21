@@ -61,7 +61,7 @@ mw.col = col
 mw.addonManager = FakeAddonManager()
 mw.form = types.SimpleNamespace(menuTools=QMenu())
 mw.update_undo_actions = lambda: None
-mw.pm = types.SimpleNamespace(profile={}, name="User 1")
+mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: None)  # no account
 aqt.mw = mw
 
 spec = importlib.util.spec_from_file_location("fsrs7_sync", os.path.join(ADDON, "__init__.py"),
@@ -82,7 +82,9 @@ for hook, fn in [
     (gui_hooks.browser_will_show_context_menu, addon.on_browser_menu),
     (gui_hooks.browser_did_fetch_columns, addon.on_browser_columns),
     (gui_hooks.browser_did_fetch_row, addon.on_browser_row),
+    (gui_hooks.sync_will_start, addon.on_sync_will_start),
     (gui_hooks.sync_did_finish, addon.on_sync_did_finish),
+    (gui_hooks.state_did_undo, addon.on_undo),
     (gui_hooks.state_did_change, addon.on_state_change),
     (gui_hooks.operation_did_execute, addon.on_operation),
     (gui_hooks.reviewer_did_show_question, addon.on_question),
@@ -136,6 +138,7 @@ addon.on_browser_row(card.id, False, row, ["fsrs7_s90", "question", "fsrs7_r"])
 assert row.cells[0].text.endswith("d") and row.cells[1].text == "" and row.cells[2].text.endswith("%")
 
 # profile open with a version-1 collection asks to repair
+os.remove(addon._record_path())  # version 1 kept no copy of the settings
 col.set_config(ops.CONFIG_KEY, {"enabled": True, "params": ops.DEFAULT_CONFIG["params"], "retention": 0.9})
 col.set_config(ops.SCRIPT_KEY, ops.build_block(ops.get_config(col)) + "\n\nvar mine = 1;")
 asked = []
@@ -394,7 +397,8 @@ addon.reset_upkeep()  # as after a restart: compares with the file on disk
 addon.run_upkeep()
 assert "history changed" in tips[-1] and "1 card." in tips[-1], tips
 assert [c for c, m in others.items() if col.db.scalar("select mod from cards where id = ?", c) != m and c != many[1]] == [many[3]]
-assert os.listdir(os.path.join(FOLDER, "user_files")) == [os.path.basename(addon._snapshot_path())]
+assert sorted(os.listdir(os.path.join(FOLDER, "user_files"))) == sorted(
+    os.path.basename(p) for p in (addon._snapshot_path(), addon._record_path()))
 
 # work asked for while the upkeep runs isn't lost
 addon._upkeep["running"] = True
