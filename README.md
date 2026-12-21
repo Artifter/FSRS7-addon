@@ -366,7 +366,11 @@ as without this add-on.
   data and Remedy SQL on a collection with months of history, with FSRS-7 on and
   paused.
 
-## Credits
+## Licence and credits
+Copyright (C) 2026 Artifter. This add-on is free software under the
+[GNU Affero General Public License](LICENSE), version 3 or (at your option) any
+later version, the same licence as Anki. It comes without any warranty.
+
 FSRS-7 and its reference implementation are by
 [Open Spaced Repetition](https://github.com/open-spaced-repetition). The maths and
 the optimizer are ports of [fsrs-rs](https://github.com/open-spaced-repetition/fsrs-rs)

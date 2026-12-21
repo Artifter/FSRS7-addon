@@ -4,6 +4,8 @@ The FSRS-7 maths and your settings live in the collection's custom scheduling
 script, which syncs and which AnkiDroid and AnkiMobile run too; each card's
 FSRS-7 state lives in its customData. See collection_ops.py for exactly what is
 written, and "Remove FSRS-7 from collection" for taking it all out again.
+
+Copyright (C) 2026 Artifter. License: GNU AGPL, version 3 or later (see LICENSE).
 """
 import hashlib
 import json
