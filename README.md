@@ -2,14 +2,18 @@
 
 Schedules reviews with **FSRS-7** in stock Anki (23.10+), and makes every synced
 device (other desktops, AnkiDroid, AnkiMobile, AnkiWeb) use it too. Only the
-desktop where you change settings needs the add-on.
+desktop where you change settings needs the add-on. Everything it does can be
+taken out again without losing or changing any of your data (see
+[Removing the add-on](#removing-the-add-on--going-back-to-fsrs-6)).
 
 ## Setup
-1. Build it with `./build.sh` and install `fsrs7_sync.ankiaddon` (double-click it, or Tools › Add-ons › Install from file).
+1. Build it with `./build.sh` and install `fsrs7_sync.ankiaddon` (double-click it,
+   or Tools › Add-ons › Install from file).
 2. Tools › FSRS-7 Sync › **Optimize parameters…** fits the 34 FSRS-7 parameters to
    your review history (or keep the fsrs-rs defaults).
 3. Tools › FSRS-7 Sync › **Rebuild memory states from history…** Tick *Also move
-   review cards' due dates* to put existing cards on FSRS-7 intervals right away.
+   review cards to their FSRS-7 due dates* to put existing cards on FSRS-7
+   intervals right away.
 4. **Sync.** Other devices pick everything up on their next sync.
 
 Settings (Tools › FSRS-7 Sync › Settings…): desired retention, maximum interval,
@@ -17,34 +21,87 @@ fuzz, FSRS-7 learning steps on/off, minimum learning delay, and per-deck
 overrides (`{"deck": "Japanese", "retention": 0.85, "params": [...]}`; subdecks
 inherit them). The optimizer can fit any deck override separately.
 
-## What it does
-| Feature | How |
-|---|---|
-| FSRS-7 intervals on every device | FSRS-7 code + settings go into Anki's synced custom scheduling script (`cardStateCustomizer`), which all clients run |
-| Per-card FSRS-7 state | card `customData`: `s7` slow stability, `f7` fast stability, `d7` difficulty, `t7` last answer (unix time); synced with the card |
-| Learning steps | FSRS-7 sets learning/relearning delays from its own same-day model and decides when cards graduate (turn off with `"fsrsLearningSteps": false` to keep Anki's steps) |
-| Card Info / browser / stats | every answer stores FSRS-7's 90% stability and difficulty as the card's Anki memory state, so Card Info and the built-in columns show FSRS-7 values on all devices. Desktop browser also gets exact *FSRS-7 Stability / Difficulty / Retrievability* columns |
-| Parameters | built-in optimizer, following fsrs-rs's FSRS-7 training: recency-weighted log loss over all reviews (same-day included), L2 pull toward the defaults, Adam, fsrs-rs's parameter bounds, exact gradients. New parameters are kept only if they beat the current ones |
-| Existing due dates | optional reschedule during the rebuild (last review + FSRS-7 interval, fuzzed) |
+## What it writes, and what it never touches
+The add-on puts exactly three things into your collection:
+
+| What | Where | Synced |
+|---|---|---|
+| The FSRS-7 scheduler | its own marked block at the top of the custom scheduling script (Deck Options › Advanced); your own code there stays below it, unchanged | yes |
+| Settings and parameters | config key `fsrs7SyncConfig` | yes |
+| Each card's FSRS-7 state | four customData keys: `s7` slow stability, `f7` fast stability, `d7` difficulty, `t7` last answer time; other customData keys are left alone | yes |
+
+It never edits the review log, notes, deck options, or Anki's own memory state.
+Answers go through Anki's normal answer path: FSRS-7 only picks the interval or
+learning delay. So the review log holds exactly what Anki writes for those
+answers, and Anki keeps updating its own FSRS-6 memory state in the background
+(when FSRS is on in Deck Options) or keeps SM-2 data (when it is off). The
+optional reschedule in the rebuild uses Anki's own **Set due date**, which is
+logged in the review history like any manual change and leaves suspended,
+buried and filtered-deck cards alone. Rebuild and removal are each one
+Edit › Undo step.
+
+FSRS-7 values are shown by the add-on itself: right-click a card in the reviewer
+or browser › **FSRS-7 card info**, and the browser columns *FSRS-7 Stability /
+Difficulty / Retrievability*. Anki's own Card Info keeps showing Anki's values.
+
+## Removing the add-on / going back to FSRS-6
+1. Tools › FSRS-7 Sync › **Remove FSRS-7 from collection…** This deletes the
+   scheduler block (your own scheduling code stays byte for byte) and the four
+   customData keys, and switches the settings off. Your parameters stay saved
+   unless you tick the delete option. It can be undone.
+   If you delete the add-on from Tools › Add-ons, it offers this step first.
+   If you disable it, it offers to pause FSRS-7, because the scheduler lives in
+   your collection and would otherwise keep running on every device.
+2. **Sync**, so your other devices stop using FSRS-7.
+3. Deck Options › FSRS: **Optimize**, tick **Reschedule cards on change**, **Save**.
+   Anki recomputes memory states from your review history and reschedules.
+   Note that Anki only reschedules on Save when something changed (parameters,
+   desired retention, or FSRS switched on). If Optimize keeps the same
+   parameters, change the desired retention, save, and change it back.
+
+If you delete the add-on's folder by hand instead, remove the block between
+`BEGIN FSRS7-SYNC` and `END FSRS7-SYNC` in Deck Options › Advanced › Custom
+scheduling, and sync. The leftover customData keys are harmless.
+
+**Pause** (Tools › FSRS-7 Sync › Pause) stops FSRS-7 everywhere but keeps the
+card states. **Resume** offers to rebuild them from the reviews done meanwhile.
+
+### Upgrading from version 1
+Version 1 wrote FSRS-7 values into Anki's own memory state, and Anki copies
+that difficulty into the review log's ease column for each answer. On first
+start, this version offers **Restore Anki memory states**. It sets every card
+the add-on touched back to the memory state Anki itself computes from your
+review history (or clears it when FSRS is off, as Anki does). Review-log rows
+written by version 1 are not modified: the add-on never edits the review log.
+Those rows only affect Anki's starting estimate for cards whose history is
+incomplete (imported or partly deleted). For such cards, Anki rescheduling with
+FSRS-6 still recomputes everything from the ratings and dates.
 
 ## Notes
-- Built-in retrievability numbers (Card Info "Retrievability", R-based sorting) use
-  Anki's single forgetting curve with FSRS-7's S90; it matches FSRS-7 exactly at
-  90% and is close elsewhere. The add-on's browser column is exact.
-- If you change FSRS settings in Anki's own deck options with "Reschedule cards on
-  change", Anki recomputes its memory states with FSRS-6; run the rebuild again
-  afterwards. The FSRS-7 state in customData is not affected.
-- The optimizer runs in pure Python (Anki ships no numpy): about 0.4 ms per
-  review per epoch, so 100k reviews × 5 epochs takes roughly 3–4 minutes. It
-  samples up to `optimizerMaxReviews` reviews (default 200,000). fsrs-rs's
-  optional scheduling penalties are not included.
+- FSRS-7 learning steps: FSRS-7 sets learning and relearning delays from its
+  same-day model and decides when cards graduate (`"fsrsLearningSteps": false`
+  keeps Anki's steps).
+- The optimizer follows fsrs-rs's FSRS-7 training: recency-weighted log loss over
+  all reviews (same-day included), L2 pull toward the defaults, Adam, fsrs-rs's
+  parameter bounds, exact gradients. New parameters are kept only if they beat
+  the current ones. It runs in pure Python (Anki ships no numpy): about 0.4 ms
+  per review per epoch, so 100k reviews × 5 epochs takes roughly 3–4 minutes.
+  fsrs-rs's optional scheduling penalties are not included.
+- Review history is read with the same rules as Anki's FSRS (resets, cramming,
+  set-due-date entries, incomplete histories).
 - `fsrs7_core.js` / `fsrs7.py` are 1:1 ports of fsrs-rs `src/model_v7.rs`
   (rev 9fb03928, the revision JSchoreels/anki pins).
 
 ## Tests
-`tests/` holds the checks run during development:
-- `test_math.py ADDON_DIR`: Python port vs fsrs-rs reference values, dual-number
+- `python tests/test_math.py .`: ports vs fsrs-rs reference values, dual-number
   gradients vs finite differences, optimizer on synthetic data.
-- `test_script.js ADDON_DIR`: scheduler script with mocked Anki states.
-- `test_e2e.py ADDON_DIR` (needs `pip install anki` and node): real Anki backend
-  scheduling states → script → Anki's answer path; rebuild, reschedule, clear, uninstall.
+- `python tests/test_history.py .`: review-log rules match Anki's.
+- `node tests/test_script.js .`: scheduler script with mocked Anki states.
+- `python tests/test_e2e.py .` (needs `pip install anki` and node): the real Anki
+  backend, with FSRS on and off. Every answer keeps Anki's own memory state. The
+  rebuild and reschedule can be undone. Removal restores the user's script byte
+  for byte and leaves the review log, notes and untouched cards identical. FSRS-6
+  rescheduling through Deck Options works afterwards. Version-1 repair works.
+- `QT_QPA_PLATFORM=offscreen python tests/test_ui.py .` (needs `pip install aqt
+  pyqt6 pyqt6-webengine`): menus, hooks, dialogs, the delete/disable prompts,
+  card info and browser columns with real Qt.

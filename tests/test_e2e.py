@@ -1,80 +1,293 @@
-import sys, types, json, subprocess, tempfile, os, time
-from unittest import mock
-ADDON = sys.argv[1]
-# minimal aqt stub so the add-on module imports without a GUI
-aqt = types.ModuleType("aqt"); aqt.mw = None
-class Hooks:
-    def __getattr__(self, n): return []
-aqt.gui_hooks = Hooks()
-ops = types.ModuleType("aqt.operations"); ops.CollectionOp = ops.QueryOp = object
-qt = types.ModuleType("aqt.qt")
-for n in "QAction QCheckBox QDialog QDialogButtonBox QInputDialog QLabel QMenu QPlainTextEdit QVBoxLayout".split(): setattr(qt, n, object)
-utils = types.ModuleType("aqt.utils")
-for n in "askUser showInfo showWarning tooltip".split(): setattr(utils, n, lambda *a, **k: None)
-sys.modules.update({"aqt": aqt, "aqt.operations": ops, "aqt.qt": qt, "aqt.utils": utils})
-pkg = types.ModuleType("fsrs7_sync"); pkg.__path__ = [ADDON]; sys.modules["fsrs7_sync"] = pkg
-with mock.patch.dict(sys.modules):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("fsrs7_sync", os.path.join(ADDON, "__init__.py"), submodule_search_locations=[ADDON])
-    A = importlib.util.module_from_spec(spec); sys.modules["fsrs7_sync"] = A
-    class MW:  # enough for module import + install()
-        class form:
-            class menuTools:
-                @staticmethod
-                def addMenu(m): pass
-    A_mw = MW()
-    aqt.mw = A_mw
-    qt.QMenu = lambda *a: types.SimpleNamespace(addAction=lambda *a: None)
-    qt.QAction = lambda *a: types.SimpleNamespace(triggered=types.SimpleNamespace(connect=lambda f: None))
-    spec.loader.exec_module(A)
+"""End-to-end checks against the real Anki backend (pip install anki; needs node).
 
-from anki.collection import Collection
-from google.protobuf.json_format import MessageToDict, ParseDict
-from anki.scheduler_pb2 import SchedulingStates
+    python tests/test_e2e.py ADDON_DIR
 
-d = tempfile.mkdtemp(); col = Collection(os.path.join(d, "c.anki2"))
-A.mw = types.SimpleNamespace(col=col)
-cfg = dict(A.DEFAULT_CONFIG); A.install(cfg)
+Answers go through the same path as Anki's reviewer: the backend's scheduling
+states, the collection's custom scheduling script (run in node), then Anki's
+own answer_card. The checks are about leaving no trace:
+- every answer keeps Anki's own memory state (FSRS-6, or none when FSRS is
+  off), so the review log holds exactly what Anki itself writes;
+- the rebuild only adds customData keys; its reschedule uses Anki's Set due date
+  and both can be undone;
+- removal restores the user's own scheduling code byte for byte, strips only our
+  customData keys, leaves the review log, notes and untouched cards identical;
+- after removal, rescheduling with FSRS-6 through Deck Options works and every
+  memory state equals what Anki computes from the review log;
+- upgrading from version 1 repairs what version 1 wrote.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+
+ADDON = os.path.abspath(sys.argv[1])
+HERE = os.path.dirname(os.path.abspath(__file__))
+pkg = types.ModuleType("fsrs7_sync")
+pkg.__path__ = [ADDON]
+sys.modules["fsrs7_sync"] = pkg
+
+from anki.collection import Collection  # noqa: E402  (must come before anki.cards)
+from anki.cards import FSRSMemoryState  # noqa: E402
+from anki.scheduler.v3 import CardAnswer  # noqa: E402
+from anki.scheduler_pb2 import SchedulingStates  # noqa: E402
+from google.protobuf.json_format import MessageToDict, ParseDict  # noqa: E402
+
+from fsrs7_sync import collection_ops as ops  # noqa: E402
+
+USER_SCRIPT = "  // my own scheduling tweak\nvar mine = 1;\n\n"
+RATINGS = ("again", "hard", "good", "easy")
+ok_count = 0
+
+
+def check(cond, msg):
+    global ok_count
+    if not cond:
+        raise AssertionError(msg)
+    ok_count += 1
+
+
+def new_col():
+    return Collection(os.path.join(tempfile.mkdtemp(), "c.anki2"))
+
+
+def add_card(col, deck_id, front, custom=None):
+    n = col.new_note(col.models.by_name("Basic"))
+    n["Front"] = front
+    col.add_note(n, deck_id)
+    card = n.cards()[0]
+    if custom is not None:
+        card.custom_data = custom
+        col.update_card(card)
+    return card.id
+
+
+def normal_of(s):
+    if s.HasField("normal"):
+        return s.normal
+    if s.HasField("filtered") and s.filtered.HasField("rescheduling"):
+        return s.filtered.rescheduling.original_state
+    return None
+
+
+def mem_of(n):
+    if n is None:
+        return None
+    kind = n.WhichOneof("kind")
+    parts = {"review": [n.review], "learning": [n.learning],
+             "relearning": [n.relearning.review, n.relearning.learning]}.get(kind, [])
+    for p in parts:
+        if p.HasField("memory_state"):
+            return (round(p.memory_state.stability, 4), round(p.memory_state.difficulty, 4))
+    return None
+
+
+def run_script(col, cid):
+    """What the reviewer does: scheduling states + stored customData -> script."""
+    card = col.get_card(cid)
+    states = col._backend.get_scheduling_states(cid)
+    states.current.custom_data = card.custom_data
+    script = col.get_config("cardStateCustomizer", "") or ""
+    if not script:
+        return states
+    payload = {
+        "states": MessageToDict(states, always_print_fields_with_no_presence=True),
+        "customData": {k: json.loads(card.custom_data or "{}") for k in RATINGS},
+        "ctx": {"deckName": col.decks.name(card.odid or card.did), "seed": cid % 1000},
+        "script": script,
+    }
+    out = json.loads(subprocess.run(
+        ["node", os.path.join(HERE, "runjs.js")], input=json.dumps(payload),
+        capture_output=True, text=True, check=True).stdout)
+    new = SchedulingStates()
+    ParseDict(out["states"], new)
+    for k in RATINGS:
+        getattr(new, k).custom_data = json.dumps(out["customData"][k], separators=(",", ":"))
+    # the script must never change Anki's own memory state
+    for k in RATINGS:
+        check(mem_of(normal_of(getattr(states, k))) == mem_of(normal_of(getattr(new, k))),
+              f"script changed Anki's memory state for {k}")
+    return new
+
+
+def answer(col, cid, rating):
+    card = col.get_card(cid)
+    card.start_timer()
+    states = run_script(col, cid)
+    col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=rating))
+    return col.get_card(cid)
+
+
+def revlog(col):
+    return col.db.all("select * from revlog order by id")
+
+
+def card_row(col, cid):
+    return col.db.first("select * from cards where id = ?", cid)
+
+
+def notes(col):
+    return col.db.all("select id, flds, tags from notes order by id")
+
+
+def computed(col, cid):
+    cms = col.compute_memory_state(cid)
+    return None if cms.stability is None else (round(cms.stability, 3), round(cms.difficulty, 3))
+
+
+def stored(col, cid):
+    ms = col.get_card(cid).memory_state
+    return None if ms is None else (round(ms.stability, 3), round(ms.difficulty, 3))
+
+
+def close(x, y):
+    """Anki's step-by-step memory updates and its full recompute differ by float noise."""
+    if x is None or y is None:
+        return x is y
+    return all(abs(p - q) <= 2e-3 * max(1.0, abs(q)) for p, q in zip(x, y))
+
+
+def no_steps_deck(col):
+    did = col.decks.id("NoSteps")
+    conf = col.decks.add_config_returning_id("no steps")
+    c = col.decks.get_config(conf)
+    c["new"]["delays"] = []
+    c["lapse"]["delays"] = []
+    col.decks.update_config(c)
+    deck = col.decks.get(did)
+    deck["conf"] = conf
+    col.decks.save(deck)
+    return did
+
+
+def has_our_keys(col, cid):
+    return any(k in json.loads(col.get_card(cid).custom_data or "{}") for k in ops.CD_KEYS)
+
+
+# ------------------------------------------------------------------ FSRS on
+col = new_col()
+col.set_config("fsrs", True)
+col.set_config("cardStateCustomizer", USER_SCRIPT)
+deck_steps, deck_nosteps = 1, no_steps_deck(col)
+a = add_card(col, deck_steps, "a", '{"x":"é","n":1}')
+b = add_card(col, deck_nosteps, "b")
+untouched = add_card(col, deck_steps, "c", '{"keep":true}')
+reset_me = add_card(col, deck_steps, "d")
+untouched_row = card_row(col, untouched)
+
+ops.install(col, dict(ops.DEFAULT_CONFIG))
 script = col.get_config("cardStateCustomizer")
-assert script.startswith(A.BEGIN)
+check(script.startswith(ops.BEGIN) and script.endswith("\n" + USER_SCRIPT), "block in front of user code")
 
-m = col.models.by_name("Basic")
-n = col.new_note(m); n["Front"] = "q"; col.add_note(n, 1)
-cid = n.cards()[0].id
+for r in (CardAnswer.GOOD, CardAnswer.GOOD, CardAnswer.AGAIN, CardAnswer.GOOD, CardAnswer.HARD, CardAnswer.EASY):
+    answer(col, a, r)
+for r in (CardAnswer.EASY, CardAnswer.AGAIN, CardAnswer.GOOD):
+    answer(col, b, r)
+answer(col, reset_me, CardAnswer.GOOD)
+check(json.loads(col.get_card(a).custom_data)["x"] == "é", "user's customData kept while reviewing")
+for cid in (a, b):
+    check(stored(col, cid) is not None and close(stored(col, cid), computed(col, cid)),
+          f"Anki memory state is Anki's own: {stored(col, cid)} vs {computed(col, cid)}")
+check(card_row(col, untouched) == untouched_row, "unreviewed card untouched")
 
-def answer(rating):
-    card = col.get_card(cid); card.start_timer()
-    states = col._backend.get_scheduling_states(cid); states.current.custom_data = card.custom_data
-    js = MessageToDict(states, preserving_proto_field_name=False, always_print_fields_with_no_presence=True)
-    cd = json.loads(states.current.custom_data or "{}")
-    payload = {"states": js, "customData": {k: dict(cd) for k in ("again","hard","good","easy")},
-               "ctx": {"deckName": "Default", "seed": cid % 1000}, "script": script}
-    out = json.loads(subprocess.run(["node", os.path.join(os.path.dirname(os.path.abspath(__file__)), "runjs.js")], input=json.dumps(payload), capture_output=True, text=True, check=True).stdout)
-    new = SchedulingStates(); ParseDict(out["states"], new)
-    for k in ("again","hard","good","easy"):
-        getattr(new, k).custom_data = json.dumps(out["customData"][k], separators=(",",":"))
-    ans = col.sched.build_answer(card=card, states=new, rating=rating)
-    col.sched.answer_card(ans)
-    c = col.get_card(cid)
-    ms = c.memory_state
-    print(f"rating {rating}: type={c.type} queue={c.queue} ivl={c.ivl} due={c.due} "
-          f"memS90={ms.stability if ms else None:.2f} cd={c.custom_data}")
-    return c
+# a reset card must start over, not reuse its old FSRS-7 state
+col.sched.schedule_cards_as_new([reset_me])
+check(has_our_keys(col, reset_me), "reset keeps stale customData (Anki behaviour)")
+states = run_script(col, reset_me)
+check(json.loads(states.good.custom_data)["s7"] == 3.9221, "reset card scheduled as new")
 
-from anki.scheduler.v3 import CardAnswer
-answer(CardAnswer.GOOD)          # new -> FSRS-7 decides (graduates or short delay)
-c = answer(CardAnswer.GOOD)
-assert c.type == 2, "should have graduated by now"
-c = answer(CardAnswer.AGAIN)     # lapse -> FSRS-7 relearn delay
-assert c.type == 3 and c.lapses == 1
-c = answer(CardAnswer.GOOD)
+# rebuild + reschedule: undoable, logged with Anki's Set due date
+before_cards = {cid: card_row(col, cid) for cid in (a, b, untouched, reset_me)}
+before_log = revlog(col)
+out = ops.rebuild_states(col, ops.get_config(col), reschedule=True)
+check(not has_our_keys(col, reset_me), "rebuild drops stale state of a reset card")
+added = revlog(col)[len(before_log):]
+check(out.moved >= 1, "rebuild moved at least one card")
+check(len(added) == out.moved and all(r[3] == 0 and r[8] == 4 and r[6] != 0 for r in added),
+      "reschedule logged as Anki manual entries (not resets)")
+check(col.undo_status().undo == "FSRS-7: rebuild memory states", "rebuild is one undo step")
+col.undo()
+check({cid: card_row(col, cid) for cid in before_cards} == before_cards, "undo restores cards")
+check(revlog(col) == before_log, "undo restores review log")
+ops.rebuild_states(col, ops.get_config(col), reschedule=False)
 
-# rebuild + reschedule on the real collection (replays revlog written above)
-out = A.rebuild_states(col, cfg, reschedule=True)
-c2 = col.get_card(cid)
-print("rebuild:", out.count, "cards, moved", out.moved, "->", c2.custom_data, "ivl", c2.ivl, "due", c2.due, "memS90 %.2f" % c2.memory_state.stability)
-# optimizer path on real revlog (too little data, but exercise dataset building)
-print("histories:", A.read_histories(col))
-A.clear_states(col); assert "s7" not in (col.get_card(cid).custom_data or "")
-A.uninstall(); assert A.BEGIN not in col.get_config("cardStateCustomizer")
-print("E2E OK")
+# ------------------------------------------------------------------ removal
+log_before, notes_before = revlog(col), notes(col)
+mem_before = {cid: stored(col, cid) for cid in (a, b)}
+out = ops.remove_from_collection(col)
+check(out.script_removed, "script removed")
+check(col.get_config("cardStateCustomizer") == USER_SCRIPT, "user's script restored byte for byte")
+check(json.loads(col.get_card(a).custom_data) == {"x": "é", "n": 1}, "user's customData kept exactly")
+check(col.get_card(b).custom_data == "", "card with only our keys has empty customData again")
+check(card_row(col, untouched) == untouched_row, "unreviewed card still untouched")
+check(revlog(col) == log_before, "review log unchanged by removal")
+check(notes(col) == notes_before, "notes unchanged")
+check({cid: stored(col, cid) for cid in (a, b)} == mem_before, "memory states unchanged by removal")
+check(ops.get_config(col)["enabled"] is False and ops.get_config(col)["params"], "settings kept, disabled")
+check(not any(has_our_keys(col, c) for c in (a, b, untouched, reset_me)), "no FSRS-7 keys left")
+check(col.undo_status().undo == "Remove FSRS-7 Sync from collection", "removal is one undo step")
+col.undo()
+check(ops.installed_in_collection(col) and has_our_keys(col, a), "undo brings FSRS-7 back")
+ops.remove_from_collection(col)
+check(col.get_config("cardStateCustomizer") == USER_SCRIPT, "removed again")
+
+# answering without the add-on is plain Anki
+answer(col, a, CardAnswer.GOOD)
+check(not has_our_keys(col, a) and close(stored(col, a), computed(col, a)), "plain Anki answers after removal")
+
+# reschedule with FSRS-6 the way Deck Options does (desired retention changed, reschedule ticked)
+upd = col._backend.get_deck_configs_for_update(deck_steps)
+configs = []
+for entry in upd.all_config:
+    c = entry.config
+    c.config.desired_retention = 0.88
+    configs.append(c)
+log_before = revlog(col)
+col._backend.update_deck_configs(
+    target_deck_id=deck_steps, configs=configs, removed_config_ids=[], mode=0,
+    card_state_customizer=col.get_config("cardStateCustomizer"),
+    limits=upd.current_deck.limits, new_cards_ignore_review_limit=upd.new_cards_ignore_review_limit,
+    fsrs=True, apply_all_parent_limits=upd.apply_all_parent_limits, fsrs_reschedule=True,
+    fsrs_health_check=False)
+for cid in (a, b):
+    check(close(stored(col, cid), computed(col, cid)), "FSRS-6 memory state after reschedule")
+check(revlog(col)[:len(log_before)] == log_before, "reschedule only appends to the review log")
+check(any(r[8] == 5 for r in revlog(col)[len(log_before):]), "FSRS-6 reschedule happened (Anki 'Rescheduled' entries)")
+check(col.get_config("cardStateCustomizer") == USER_SCRIPT, "user's script survives Deck Options save")
+print("FSRS on: install, review, rebuild, undo, remove, FSRS-6 reschedule OK")
+
+# ------------------------------------------------------------------ FSRS off
+col = new_col()
+cid = add_card(col, 1, "sm2")
+ops.install(col, dict(ops.DEFAULT_CONFIG))
+for r in (CardAnswer.GOOD, CardAnswer.GOOD, CardAnswer.AGAIN, CardAnswer.GOOD, CardAnswer.EASY):
+    card = answer(col, cid, r)
+    check(card.memory_state is None, "FSRS off: no memory state written")
+factors = [r[0] for r in col.db.all("select factor from revlog where type in (1, 2)")]
+check(factors and all(f >= 1300 for f in factors), f"FSRS off: review log keeps SM-2 ease {factors}")
+ops.remove_from_collection(col)
+check(col.get_config("cardStateCustomizer") == "" and col.get_card(cid).custom_data == "", "FSRS off: clean removal")
+print("FSRS off: SM-2 data intact, clean removal OK")
+
+# ------------------------------------------------------------------ version 1 upgrade
+col = new_col()
+col.set_config("fsrs", True)
+cid = add_card(col, 1, "v1")
+for r in (CardAnswer.GOOD, CardAnswer.GOOD):
+    answer(col, cid, r)
+v1_cfg = {k: v for k, v in ops.DEFAULT_CONFIG.items() if k in ops.SCRIPT_KEYS}
+col.set_config(ops.CONFIG_KEY, v1_cfg)
+col.set_config("cardStateCustomizer", ops.build_block(v1_cfg) + "\n\n" + "var mine = 1;")
+card = col.get_card(cid)
+card.custom_data = '{"s7":5,"f7":4,"d7":3,"t7":1}'
+card.memory_state = FSRSMemoryState(stability=123.0, difficulty=2.0)  # what version 1 wrote
+col.update_card(card)
+check(ops.migrate(col) is True, "version 1 detected")
+check(col.get_config("cardStateCustomizer").endswith("\nvar mine = 1;")
+      and ops.strip_block(col.get_config("cardStateCustomizer")) == "var mine = 1;", "v1 script migrated")
+ops.repair_memory_states(col)
+check(close(stored(col, cid), computed(col, cid)), "v1 memory state repaired to Anki's own")
+check(ops.migrate(col) is False, "repair flag cleared")
+print("version 1 upgrade and repair OK")
+print(f"E2E OK ({ok_count} checks)")

@@ -1,20 +1,12 @@
 """FSRS-7 Sync: FSRS-7 scheduling for stock Anki, synced to every device.
 
-- The FSRS-7 maths (fsrs7_core.js) and your settings are written into the
-  collection's custom scheduling script (config key cardStateCustomizer). It
-  syncs, and AnkiDroid, AnkiMobile and AnkiWeb run it, so every device
-  schedules with FSRS-7 without installing anything.
-- Each card's FSRS-7 state (slow stability s7, fast stability f7, difficulty
-  d7, last review time t7) lives in the card's customData, which syncs.
-- The script also writes FSRS-7's 90% stability and difficulty into Anki's own
-  memory state, so Card Info and the browser show FSRS-7 values everywhere.
-- Settings are also kept in the synced config key fsrs7SyncConfig.
+The FSRS-7 maths and your settings live in the collection's custom scheduling
+script, which syncs and which AnkiDroid, AnkiMobile and AnkiWeb run; each card's
+FSRS-7 state lives in its customData. See collection_ops.py for exactly what is
+written, and "Remove FSRS-7 from collection" for taking it all out again.
 """
 import json
-import os
-import random
 import time
-from types import SimpleNamespace
 
 from aqt import gui_hooks, mw
 from aqt.operations import CollectionOp, QueryOp
@@ -24,211 +16,73 @@ from aqt.qt import (
 )
 from aqt.utils import askUser, showInfo, showWarning, tooltip
 
-from . import fsrs7, history, optimizer
+from . import collection_ops as ops
+from . import fsrs7, optimizer
 
-ADDON_DIR = os.path.dirname(__file__)
-CONFIG_KEY = "fsrs7SyncConfig"
-BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
-END = "// ==== END FSRS7-SYNC ===="
-CD_KEYS = ("s7", "f7", "d7", "t7")
-MS_PER_DAY = 86_400_000
-
-DEFAULT_CONFIG = {
-    "enabled": True,
-    "params": fsrs7.DEFAULT_PARAMETERS,
-    "retention": 0.9,
-    "maxInterval": 36500,
-    "fuzz": True,
-    # FSRS-7 decides learning/relearning delays and when cards graduate.
-    "fsrsLearningSteps": True,
-    "minLearningSecs": 60,
-    "onlyListedDecks": False,
-    # e.g. [{"deck": "Japanese", "retention": 0.85, "params": [34 numbers]}]
-    "decks": [],
-    "optimizerEpochs": 5,
-    "optimizerMaxReviews": 200000,
-}
+ADDON_MODULE = __name__
 
 
-def _read(name):
-    with open(os.path.join(ADDON_DIR, name), encoding="utf-8") as f:
-        return f.read()
+def addon_id():
+    return mw.addonManager.addonFromModule(ADDON_MODULE)
 
 
 def get_config():
-    cfg = dict(DEFAULT_CONFIG)
-    cfg.update(mw.col.get_config(CONFIG_KEY, {}) or {})
-    return cfg
+    return ops.get_config(mw.col)
 
 
-def validate(cfg):
-    def ok_params(p):
-        return isinstance(p, list) and len(p) == 34 and all(isinstance(x, (int, float)) for x in p)
+# ---------------------------------------------------------------- settings
 
-    if not ok_params(cfg["params"]):
-        return "params must be a list of exactly 34 numbers (FSRS-7)."
-    if not 0.5 <= float(cfg["retention"]) <= 0.99:
-        return "retention must be between 0.5 and 0.99."
-    for r in cfg.get("decks", []):
-        if "deck" not in r:
-            return "each deck rule needs a 'deck' name."
-        if "params" in r and not ok_params(r["params"]):
-            return f"deck rule {r['deck']}: params must be 34 numbers."
-        if "retention" in r and not 0.5 <= float(r["retention"]) <= 0.99:
-            return f"deck rule {r['deck']}: retention must be between 0.5 and 0.99."
-    return None
+class SettingsDialog(QDialog):
+    def __init__(self, parent, cfg):
+        super().__init__(parent)
+        self.setWindowTitle("FSRS-7 Sync settings")
+        self.resize(680, 560)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            "Stored in your collection and synced to every device.\n"
+            "params: 34 FSRS-7 parameters (Tools › FSRS-7 Sync › Optimize).  retention: desired retention.\n"
+            "fsrsLearningSteps: FSRS-7 sets learning/relearning delays and graduation.\n"
+            'decks: per-deck overrides, e.g. {"deck": "Japanese", "retention": 0.85}.'
+        ))
+        shown = {k: v for k, v in cfg.items() if k not in ("schemaVersion", "memoryRepairNeeded")}
+        self.edit = QPlainTextEdit(json.dumps(shown, indent=2))
+        lay.addWidget(self.edit)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
 
-
-def build_block(cfg):
-    return "\n".join([
-        BEGIN,
-        "var FSRS7_CONFIG = " + json.dumps(cfg) + ";",
-        _read("fsrs7_core.js"),
-        _read("fsrs7_glue.js"),
-        END,
-    ])
+    def value(self):
+        return json.loads(self.edit.toPlainText())
 
 
-def strip_block(script):
-    if BEGIN in script and END in script:
-        a, b = script.index(BEGIN), script.index(END) + len(END)
-        script = script[:a] + script[b:]
-    return script.strip()
-
-
-def install(cfg):
-    """Write config + scheduler block, keeping any other custom scheduling code."""
-    mw.col.set_config(CONFIG_KEY, cfg)
-    other = strip_block(mw.col.get_config("cardStateCustomizer", "") or "")
-    mw.col.set_config("cardStateCustomizer", build_block(cfg) + ("\n\n" + other if other else ""))
-
-
-def uninstall():
-    other = strip_block(mw.col.get_config("cardStateCustomizer", "") or "")
-    mw.col.set_config("cardStateCustomizer", other)
-    cfg = get_config()
-    cfg["enabled"] = False
-    mw.col.set_config(CONFIG_KEY, cfg)
-
-
-def deck_rule(cfg, deck_name):
-    best = None
-    for r in cfg.get("decks", []):
-        if deck_name == r["deck"] or deck_name.startswith(r["deck"] + "::"):
-            if best is None or len(r["deck"]) > len(best["deck"]):
-                best = r
-    return best
-
-
-def params_and_retention(cfg, deck_name):
-    rule = deck_rule(cfg, deck_name)
-    w = rule["params"] if rule and "params" in rule else cfg["params"]
-    dr = rule["retention"] if rule and "retention" in rule else cfg["retention"]
-    return rule, w, dr
-
-
-def read_histories(col):
-    rows = col.db.all(
-        "select cid, id, ease, type, ivl, lastIvl, factor from revlog order by cid, id"
-    )
-    return history.card_histories(rows)
-
-
-def fuzz_days(ivl, seed):
-    """Same fuzz ranges as the scheduler script."""
-    if ivl < 2.5:
-        return max(1, round(ivl))
-    delta = 1.0
-    for lo, hi, f in ((2.5, 7, 0.15), (7, 20, 0.1), (20, float("inf"), 0.05)):
-        delta += f * max(min(ivl, hi) - lo, 0)
-    lo, hi = max(2, round(ivl - delta)), round(ivl + delta)
-    return random.Random(seed).randint(lo, hi)
-
-
-def _memory_state(s90, d):
+def on_settings():
+    current = get_config()
+    d = SettingsDialog(mw, current)
+    if not d.exec():
+        return
     try:
-        from anki.cards import FSRSMemoryState
-    except ImportError:
-        return None
-    return FSRSMemoryState(stability=s90, difficulty=d)
-
-
-# ---------------------------------------------------------------- rebuild
-
-def rebuild_states(col, cfg, reschedule):
-    """Replay every card's history with FSRS-7: customData, Anki memory state and,
-    optionally, review due dates."""
-    hists = read_histories(col)
-    deck_names = {d.id: d.name for d in col.decks.all_names_and_ids()}
-    today = col.sched.today
-    cutoff_ms = col.sched.day_cutoff * 1000
-    changed, skipped, moved = [], 0, 0
-    for cid, h in hists.items():
-        if not h["revs"]:
-            continue
-        try:
-            card = col.get_card(cid)
-        except Exception:
-            continue  # deleted card, orphaned revlog
-        rule, w, dr = params_and_retention(cfg, deck_names.get(card.odid or card.did, ""))
-        if cfg.get("onlyListedDecks") and not rule:
-            continue
-        st = history.replay(fsrs7, w, h)
-        last = h["revs"][-1][0]
-        try:
-            data = json.loads(card.custom_data) if card.custom_data else {}
-        except ValueError:
-            data = {}
-        data.update({
-            "s7": float(f"{st[0]:.5g}"), "f7": float(f"{st[1]:.5g}"),
-            "d7": float(f"{st[2]:.5g}"), "t7": last // 1000,
-        })
-        encoded = json.dumps(data, separators=(",", ":"))
-        if len(encoded.encode()) > 100:  # Anki's customData limit
-            skipped += 1
-            continue
-        card.custom_data = encoded
-        ms = _memory_state(fsrs7.s90(w, st), st[2])
-        if ms is not None:
-            card.memory_state = ms
-        if reschedule and card.type == 2 and card.queue not in (1, 3):
-            ivl = min(fuzz_days(fsrs7.interval(w, st, dr), cid), int(cfg["maxInterval"]))
-            days_ago = max(0, (cutoff_ms - last) // MS_PER_DAY)
-            due = today - days_ago + ivl
-            card.ivl = ivl
-            if card.odid:
-                card.odue = due
-            else:
-                card.due = due
-            moved += 1
-        changed.append(card)
-    undo = col.add_custom_undo_entry("FSRS-7: rebuild memory states")
-    col.update_cards(changed)
-    changes = col.merge_undo_entries(undo)
-    # CollectionOp accepts any object with a .changes attribute
-    return SimpleNamespace(changes=changes, count=len(changed), skipped=skipped, moved=moved)
-
-
-def clear_states(col):
-    changed = []
-    for cid in col.db.list("select id from cards where data like '%s7%'"):
-        card = col.get_card(cid)
-        try:
-            data = json.loads(card.custom_data) if card.custom_data else {}
-        except ValueError:
-            continue
-        if not any(k in data for k in CD_KEYS):
-            continue
-        for k in CD_KEYS:
-            data.pop(k, None)
-        card.custom_data = json.dumps(data, separators=(",", ":")) if data else ""
-        changed.append(card)
-    undo = col.add_custom_undo_entry("FSRS-7: clear memory states")
-    col.update_cards(changed)
-    return col.merge_undo_entries(undo)
+        cfg = dict(current)
+        cfg.update(d.value())
+    except ValueError as e:
+        showWarning(f"Invalid JSON: {e}")
+        return
+    err = ops.validate(cfg)
+    if err:
+        showWarning(err)
+        return
+    if cfg.get("enabled"):
+        ops.install(mw.col, cfg)
+    else:
+        mw.col.set_config(ops.CONFIG_KEY, cfg)
+    tooltip("FSRS-7 settings saved. Sync to send them to your other devices.")
 
 
 # ---------------------------------------------------------------- optimizer
+
+def _ids(ids):
+    return "(" + ",".join(str(int(i)) for i in ids or [0]) + ")"
+
 
 def on_optimize():
     cfg = get_config()
@@ -241,13 +95,12 @@ def on_optimize():
     start = (rule or {}).get("params") or cfg["params"]
 
     def op(col):
-        hists = read_histories(col)
+        hists = ops.read_histories(col)
         if not is_global:
             names = {d.id: d.name for d in col.decks.all_names_and_ids()}
             dids = {did for did, n in names.items() if n == target or n.startswith(target + "::")}
             keep = set(col.db.list(
-                "select id from cards where did in %s or odid in %s"
-                % (_ids(dids), _ids(dids))))
+                f"select id from cards where did in {_ids(dids)} or odid in {_ids(dids)}"))
             hists = {cid: h for cid, h in hists.items() if cid in keep}
         data = optimizer.build_dataset(hists, max_reviews=int(cfg["optimizerMaxReviews"]))
         n_items = sum(len(c[0]) - 1 for c in data)
@@ -281,7 +134,10 @@ def on_optimize():
             for r in cfg2["decks"]:
                 if r["deck"] == target:
                     r["params"] = w
-        install(cfg2)
+        if cfg2.get("enabled"):
+            ops.install(mw.col, cfg2)
+        else:
+            mw.col.set_config(ops.CONFIG_KEY, cfg2)
         if askUser(f"New FSRS-7 parameters saved for {target} (log loss {before:.4f} → {after:.4f}, "
                    f"{n} reviews).\n\nRebuild memory states with them now?"):
             run_rebuild(ask=False)
@@ -296,96 +152,7 @@ def on_optimize():
         "Optimizing FSRS-7…").run_in_background()
 
 
-def _ids(ids):
-    return "(" + ",".join(str(int(i)) for i in ids or [0]) + ")"
-
-
-# ---------------------------------------------------------------- browser columns
-
-COLUMNS = {
-    "fsrs7_s90": "FSRS-7 Stability",
-    "fsrs7_d": "FSRS-7 Difficulty",
-    "fsrs7_r": "FSRS-7 Retrievability",
-}
-
-
-def on_browser_columns(columns):
-    from aqt.browser import Column
-    from anki.collection import BrowserColumns
-
-    for key, label in COLUMNS.items():
-        columns[key] = Column(
-            key=key, cards_mode_label=label, notes_mode_label=label,
-            sorting_cards=BrowserColumns.SORTING_NONE, sorting_notes=BrowserColumns.SORTING_NONE,
-            uses_cell_font=False, alignment=BrowserColumns.ALIGNMENT_CENTER,
-            cards_mode_tooltip="Computed by the FSRS-7 Sync add-on",
-            notes_mode_tooltip="Shown in cards mode only")
-
-
-def on_browser_row(item_id, is_note, row, columns):
-    wanted = [i for i, c in enumerate(columns) if c in COLUMNS]
-    if not wanted or is_note:
-        return
-    try:
-        card = mw.col.get_card(item_id)
-        data = json.loads(card.custom_data) if card.custom_data else {}
-        st = (float(data["s7"]), float(data["f7"]), float(data["d7"]))
-        t7 = float(data["t7"])
-    except (KeyError, ValueError, TypeError):
-        return
-    cfg = get_config()
-    _, w, _ = params_and_retention(cfg, mw.col.decks.name(card.odid or card.did))
-    values = {
-        "fsrs7_s90": f"{fsrs7.s90(w, st):.2f}d",
-        "fsrs7_d": f"{(st[2] - 1) / 9 * 100:.0f}%",
-        "fsrs7_r": f"{fsrs7.retrievability(w, (time.time() - t7) / 86400, st) * 100:.1f}%",
-    }
-    for i in wanted:
-        row.cells[i].text = values[columns[i]]
-
-
-# ---------------------------------------------------------------- UI
-
-class SettingsDialog(QDialog):
-    def __init__(self, parent, cfg):
-        super().__init__(parent)
-        self.setWindowTitle("FSRS-7 Sync settings")
-        self.resize(680, 560)
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(
-            "Stored in your collection and synced to every device.\n"
-            "params: 34 FSRS-7 parameters (Tools › FSRS-7 Sync › Optimize).  retention: desired retention.\n"
-            "fsrsLearningSteps: FSRS-7 sets learning/relearning delays and graduation.\n"
-            'decks: per-deck overrides, e.g. {"deck": "Japanese", "retention": 0.85}.'
-        ))
-        self.edit = QPlainTextEdit(json.dumps(cfg, indent=2))
-        lay.addWidget(self.edit)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    def value(self):
-        return json.loads(self.edit.toPlainText())
-
-
-def on_settings():
-    d = SettingsDialog(mw, get_config())
-    if not d.exec():
-        return
-    try:
-        cfg = dict(DEFAULT_CONFIG)
-        cfg.update(d.value())
-    except ValueError as e:
-        showWarning(f"Invalid JSON: {e}")
-        return
-    err = validate(cfg)
-    if err:
-        showWarning(err)
-        return
-    install(cfg)
-    tooltip("FSRS-7 settings saved. Sync to send them to your other devices.")
-
+# ---------------------------------------------------------------- rebuild
 
 class RebuildDialog(QDialog):
     def __init__(self, parent):
@@ -394,8 +161,10 @@ class RebuildDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
             "Recompute every reviewed card's FSRS-7 state from its review history.\n"
-            "This can be undone with Edit › Undo."))
-        self.resched = QCheckBox("Also move review cards' due dates to their FSRS-7 intervals")
+            "Only the add-on's own customData keys are written. Edit › Undo reverts it."))
+        self.resched = QCheckBox(
+            "Also move review cards to their FSRS-7 due dates (uses Anki's Set due date,\n"
+            "logged in the review history; suspended, buried and filtered-deck cards are left alone)")
         lay.addWidget(self.resched)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
@@ -415,38 +184,207 @@ def run_rebuild(ask=True, reschedule=False):
         msg = f"FSRS-7 states rebuilt for {out.count} cards."
         if out.moved:
             msg += f" {out.moved} review cards rescheduled."
+        if out.skipped_filtered:
+            msg += f" {out.skipped_filtered} cards in filtered decks were not rescheduled."
         if out.skipped:
             msg += f" {out.skipped} skipped (their customData was too large)."
         showInfo(msg + "\nSync to send the changes to your other devices.")
 
-    CollectionOp(mw, lambda col: rebuild_states(col, cfg, reschedule)).success(done).run_in_background()
+    CollectionOp(mw, lambda col: ops.rebuild_states(col, cfg, reschedule)).success(done).run_in_background()
 
 
-def on_enable():
+# ---------------------------------------------------------------- pause / remove
+
+def on_resume():
     cfg = get_config()
     cfg["enabled"] = True
-    install(cfg)
-    tooltip("FSRS-7 scheduling enabled.")
+    ops.install(mw.col, cfg)
+    if askUser("FSRS-7 scheduling is on.\n\nRebuild the FSRS-7 states from your review history now? "
+               "(Recommended if cards were reviewed while it was paused.)"):
+        run_rebuild(ask=False)
+    else:
+        tooltip("FSRS-7 scheduling enabled.")
 
 
-def on_disable():
-    if askUser("Remove the FSRS-7 scheduler script? Cards keep their stored FSRS-7 state."):
-        uninstall()
-        tooltip("FSRS-7 scheduling disabled.")
+def on_pause():
+    if askUser("Pause FSRS-7? Anki's own scheduler takes over on every device after the next sync. "
+               "The FSRS-7 card states are kept, so you can resume later."):
+        ops.pause(mw.col, undoable=True)
+        mw.update_undo_actions()
+        tooltip("FSRS-7 paused.")
 
 
-def on_clear():
-    if askUser("Remove FSRS-7 state (s7/f7/d7/t7) from every card's customData?"):
-        CollectionOp(mw, clear_states).success(lambda _: tooltip("Cleared.")).run_in_background()
+class RemoveDialog(QDialog):
+    def __init__(self, parent, intro=""):
+        super().__init__(parent)
+        self.setWindowTitle("Remove FSRS-7 from collection")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            (intro + "\n\n" if intro else "") +
+            "This takes out everything the add-on put into your collection:\n"
+            "  • its part of the custom scheduling script (your own code there stays exactly as is)\n"
+            "  • the s7/f7/d7/t7 entries in card customData (other entries stay)\n"
+            "Your review history, notes, intervals and Anki's own FSRS/SM-2 data are not touched.\n"
+            "It can be undone with Edit › Undo. Sync afterwards so your other devices follow."))
+        cfg = mw.col.get_config(ops.CONFIG_KEY, None) or {}
+        self.repair = QCheckBox("Also restore Anki's own memory states (needed after version 1 of this add-on)")
+        self.repair.setChecked(bool(cfg.get("memoryRepairNeeded")))
+        lay.addWidget(self.repair)
+        self.forget = QCheckBox("Also delete the add-on's saved settings and parameters (cannot be undone)")
+        lay.addWidget(self.forget)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Remove")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
 
+
+def run_remove(intro=""):
+    d = RemoveDialog(mw, intro)
+    if not d.exec():
+        return False
+    repair, forget = d.repair.isChecked(), d.forget.isChecked()
+
+    def done(out):
+        showInfo(
+            f"FSRS-7 removed from this collection: {out.cards} cards cleaned"
+            + (f", {out.memory_fixed} memory states restored" if out.memory_fixed else "")
+            + ".\nSync now so your other devices stop using FSRS-7.\n\n"
+            "To go back to FSRS-6: Deck Options › FSRS, Optimize, tick “Reschedule cards on change”, Save."
+        )
+
+    CollectionOp(mw, lambda col: ops.remove_from_collection(col, repair, forget)).success(
+        done).run_in_background()
+    return True
+
+
+def on_remove():
+    run_remove()
+
+
+def on_repair():
+    if askUser("Restore Anki's own memory state on every card the add-on touched, computed by Anki "
+               "from your review history? (Only needed after version 1 of this add-on.)"):
+        CollectionOp(mw, ops.repair_memory_states).success(
+            lambda out: tooltip(f"{out.count} memory states restored.")).run_in_background()
+
+
+def _has_traces():
+    col = mw.col
+    return col is not None and (
+        ops.installed_in_collection(col) or bool(col.db.scalar(
+            "select 1 from cards where data like '%s7%' limit 1")))
+
+
+def on_addons_will_delete(dialog, ids):
+    if addon_id() not in ids or not _has_traces():
+        return
+    run_remove(intro="You are deleting FSRS-7 Sync. Its scheduler still lives in your collection "
+                     "and would keep running on every device. Remove it from the collection first?")
+
+
+def wrap_toggle_enabled():
+    mgr = mw.addonManager
+    original = mgr.toggleEnabled
+
+    def toggle(module, enable=None):
+        disabling = enable is False or (enable is None and mgr.addon_meta(module).enabled)
+        if module == addon_id() and disabling and _has_traces():
+            if askUser("Disabling FSRS-7 Sync doesn't stop FSRS-7: its scheduler lives in your "
+                       "collection and runs on every device.\n\nPause FSRS-7 scheduling now too? "
+                       "(Card states are kept. To take everything out, use Tools › FSRS-7 Sync › "
+                       "Remove FSRS-7 from collection.)"):
+                ops.pause(mw.col)
+        return original(module, enable)
+
+    mgr.toggleEnabled = toggle
+
+
+# ---------------------------------------------------------------- card info & browser
+
+def show_card_info(card):
+    info = ops.card_fsrs7_info(mw.col, card)
+    if info is None:
+        showInfo("This card has no FSRS-7 state yet (it gets one on its next answer, "
+                 "or run Tools › FSRS-7 Sync › Rebuild).")
+        return
+    showInfo(
+        "<b>FSRS-7</b><br>"
+        f"Stability (90%): {info['stability']:.2f} days<br>"
+        f"Slow / fast stability: {info['slow']:.2f} / {info['fast']:.2f} days<br>"
+        f"Difficulty: {(info['difficulty'] - 1) / 9 * 100:.0f}% ({info['difficulty']:.2f})<br>"
+        f"Retrievability now: {info['retrievability'] * 100:.1f}%<br>"
+        f"Interval at {info['retention']:.0%}: {info['interval']:.2f} days<br>"
+        f"Last answer: {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['last_answer']))}",
+        textFormat="rich", title="FSRS-7 card info")
+
+
+def on_reviewer_menu(reviewer, menu):
+    if reviewer.card:
+        a = menu.addAction("FSRS-7 card info")
+        card = reviewer.card
+        a.triggered.connect(lambda: show_card_info(card))
+
+
+def on_browser_menu(browser, menu):
+    if browser.card:
+        a = menu.addAction("FSRS-7 card info")
+        card = browser.card
+        a.triggered.connect(lambda: show_card_info(card))
+
+
+COLUMNS = {
+    "fsrs7_s90": "FSRS-7 Stability",
+    "fsrs7_d": "FSRS-7 Difficulty",
+    "fsrs7_r": "FSRS-7 Retrievability",
+}
+
+
+def on_browser_columns(columns):
+    from anki.collection import BrowserColumns
+    from aqt.browser import Column
+
+    for key, label in COLUMNS.items():
+        columns[key] = Column(
+            key=key, cards_mode_label=label, notes_mode_label=label,
+            sorting_cards=BrowserColumns.SORTING_NONE, sorting_notes=BrowserColumns.SORTING_NONE,
+            uses_cell_font=False, alignment=BrowserColumns.ALIGNMENT_CENTER,
+            cards_mode_tooltip="Computed by the FSRS-7 Sync add-on",
+            notes_mode_tooltip="Shown in cards mode only")
+
+
+def on_browser_row(item_id, is_note, row, columns):
+    wanted = [i for i, c in enumerate(columns) if c in COLUMNS]
+    if not wanted or is_note:
+        return
+    info = ops.card_fsrs7_info(mw.col, mw.col.get_card(item_id))
+    if info is None:
+        return
+    values = {
+        "fsrs7_s90": f"{info['stability']:.2f}d",
+        "fsrs7_d": f"{(info['difficulty'] - 1) / 9 * 100:.0f}%",
+        "fsrs7_r": f"{info['retrievability'] * 100:.1f}%",
+    }
+    for i in wanted:
+        row.cells[i].text = values[columns[i]]
+
+
+# ---------------------------------------------------------------- startup
 
 def on_profile_open():
-    # Keep the synced script in step with this add-on version.
-    saved = mw.col.get_config(CONFIG_KEY, None)
-    if saved and saved.get("enabled") and validate(get_config()) is None:
-        current = mw.col.get_config("cardStateCustomizer", "") or ""
-        if build_block(get_config()) not in current:
-            install(get_config())
+    col = mw.col
+    needs_repair = ops.migrate(col)
+    saved = col.get_config(ops.CONFIG_KEY, None)
+    if saved and saved.get("enabled") and ops.validate(get_config()) is None:
+        current = col.get_config(ops.SCRIPT_KEY, "") or ""
+        if ops.build_block(get_config()) not in current:
+            ops.install(col, get_config())  # keep the synced script in step with this version
+    if needs_repair:
+        if askUser("FSRS-7 Sync was updated. Version 1 wrote FSRS-7 values into Anki's own "
+                   "memory states. This version leaves them to Anki.\n\nRestore Anki's own memory "
+                   "states now (computed by Anki from your review history)?"):
+            CollectionOp(mw, ops.repair_memory_states).success(
+                lambda out: tooltip(f"{out.count} memory states restored.")).run_in_background()
 
 
 def setup_menu():
@@ -455,10 +393,16 @@ def setup_menu():
         ("Settings…", on_settings),
         ("Optimize parameters…", on_optimize),
         ("Rebuild memory states from history…", run_rebuild),
-        ("Enable / update scheduler", on_enable),
-        ("Disable scheduler", on_disable),
-        ("Clear stored FSRS-7 states", on_clear),
+        (None, None),
+        ("Resume / update FSRS-7 scheduling", on_resume),
+        ("Pause FSRS-7 scheduling", on_pause),
+        ("Remove FSRS-7 from collection…", on_remove),
+        (None, None),
+        ("Restore Anki memory states (after version 1)…", on_repair),
     ]:
+        if label is None:
+            menu.addSeparator()
+            continue
         a = QAction(label, mw)
         a.triggered.connect(lambda _=False, f=fn: f())
         menu.addAction(a)
@@ -466,6 +410,10 @@ def setup_menu():
 
 
 setup_menu()
+wrap_toggle_enabled()
 gui_hooks.profile_did_open.append(on_profile_open)
+gui_hooks.addons_dialog_will_delete_addons.append(on_addons_will_delete)
+gui_hooks.reviewer_will_show_context_menu.append(on_reviewer_menu)
+gui_hooks.browser_will_show_context_menu.append(on_browser_menu)
 gui_hooks.browser_did_fetch_columns.append(on_browser_columns)
 gui_hooks.browser_did_fetch_row.append(on_browser_row)

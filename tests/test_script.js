@@ -8,24 +8,28 @@ function run(cur,nexts,cd,extra){
   new Function('FSRS7_CONFIG','states','customData','ctx',core+glue)(FSRS7_CONFIG,states,customData,{deckName:'Default',seed:42});
   return {states,customData};
 }
-const show=s=>{const n=s.normal;if(n.review)return 'review '+n.review.scheduledDays+'d S90='+n.review.memoryState.stability.toFixed(2);
+const show=s=>{const n=s.normal;if(n.review)return 'review '+n.review.scheduledDays+'d';
  if(n.learning)return 'learn '+n.learning.scheduledSecs+'s';if(n.relearning)return 'relearn '+n.relearning.learning.scheduledSecs+'s';return JSON.stringify(n)};
-const rv=d=>({review:{scheduledDays:d,elapsedDays:0,easeFactor:2.5,lapses:0,leeched:false}});
-const lrn={learning:{remainingSteps:2,scheduledSecs:60,elapsedSecs:0}};
-const relrn={relearning:{review:{...rv(1).review,lapses:1},learning:{remainingSteps:1,scheduledSecs:600,elapsedSecs:0}}};
+const MS={stability:7.5,difficulty:6.1}; // Anki's own (FSRS-6) memory state
+const rv=d=>({review:{scheduledDays:d,elapsedDays:0,easeFactor:2.5,lapses:0,leeched:false,memoryState:MS}});
+function memOf(n){if(n.review)return n.review.memoryState;if(n.learning)return n.learning.memoryState;if(n.relearning)return n.relearning.review.memoryState;}
+const lrn={learning:{remainingSteps:2,scheduledSecs:60,elapsedSecs:0,memoryState:MS}};
+const relrn={relearning:{review:{...rv(1).review,lapses:1},learning:{remainingSteps:1,scheduledSecs:600,elapsedSecs:0,memoryState:MS}}};
+function keepsMem(r){for(const k of ['again','hard','good','easy']){const m=memOf(r.states[k].normal);if(JSON.stringify(m)!==JSON.stringify(MS))throw new Error('memoryState changed for '+k+': '+JSON.stringify(m));}}
 let r=run({new:{position:1}},[lrn,lrn,lrn,rv(4)],{});
-console.log('new card    :',['again','hard','good','easy'].map(k=>show(r.states[k])).join(' | '));
+keepsMem(r);console.log('new card    :',['again','hard','good','easy'].map(k=>show(r.states[k])).join(' | '));
 let cd=r.customData.good;
 r=run(lrn,[lrn,lrn,lrn,rv(4)],{...cd,t7:cd.t7-600});
-console.log('good,+10min :',['again','hard','good','easy'].map(k=>show(r.states[k])).join(' | '));
+keepsMem(r);console.log('good,+10min :',['again','hard','good','easy'].map(k=>show(r.states[k])).join(' | '));
 const t=Math.floor(Date.now()/1000)-10*86400;
 r=run(rv(10),[relrn,rv(9),rv(12),rv(20)],{s7:21.5,f7:237,d7:5,t7:t});
-console.log('review +10d :',['again','hard','good','easy'].map(k=>show(r.states[k])).join(' | '), '| lapses after again:', JSON.stringify(r.states.again.normal).match(/"lapses":\d/)[0]);
+keepsMem(r);console.log('review +10d :',['again','hard','good','easy'].map(k=>show(r.states[k])).join(' | '), '| lapses after again:', JSON.stringify(r.states.again.normal).match(/"lapses":\d/)[0]);
 r=run(rv(10),[relrn,rv(9),rv(12),rv(20)],{s7:21.5,f7:237,d7:5,t7:t},{fsrsLearningSteps:false});
-console.log('steps off   :',['again','hard','good','easy'].map(k=>show(r.states[k])).join(' | '));
+keepsMem(r);console.log('steps off   :',['again','hard','good','easy'].map(k=>show(r.states[k])).join(' | '));
 // filtered deck rescheduling
 const fstates={current:{filtered:{rescheduling:{originalState:rv(10)}}}};
 ['again','hard','good','easy'].forEach((k,i)=>fstates[k]={filtered:{rescheduling:{originalState:[relrn,rv(9),rv(12),rv(20)][i]}}});
 const cdf={again:{},hard:{},good:{},easy:{}};
 new Function('FSRS7_CONFIG','states','customData','ctx',core+glue)({enabled:true,params:P,retention:0.9,fuzz:false,decks:[]},fstates,cdf,{deckName:'F',seed:1});
 console.log('filtered    :',fstates.good.filtered.rescheduling.originalState.review.scheduledDays+'d', JSON.stringify(cdf.good).length+' bytes customData');
+console.log('Anki memory state untouched in every case: OK');

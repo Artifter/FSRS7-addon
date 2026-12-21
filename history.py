@@ -1,50 +1,93 @@
-"""Turn the review log into per-card FSRS-7 histories (no Anki imports here)."""
+"""Turn the review log into per-card FSRS-7 histories (no Anki imports here).
 
-REVLOG_LEARN, REVLOG_FILTERED, REVLOG_MANUAL = 0, 3, 4
+The selection rules mirror stock Anki's `reviews_for_fsrs`
+(rslib/src/scheduler/fsrs/params.rs), so FSRS-7 sees the same reviews that
+Anki's own FSRS uses:
+- cramming entries (filtered deck without rescheduling: type 3, factor 0) are skipped;
+- manual / rescheduled entries carry no rating and are skipped, except that a
+  reset (manual entry with factor 0) cuts the history;
+- the history starts at the last group of learning entries; with no learning
+  entry the history is incomplete and starts from the first graded review with
+  an interval of a day or more, converted to a starting state.
+"""
+
+LEARN, REVIEW, RELEARN, FILTERED, MANUAL, RESCHEDULED = range(6)
 MS_PER_DAY = 86_400_000
+
+
+def _select(entries):
+    """entries: [(id_ms, ease, type, ivl, factor)] oldest first.
+
+    Returns (graded entries to use, complete) or None if nothing usable.
+    """
+    entries = [e for e in entries if not (e[2] == FILTERED and e[4] == 0)]
+    first_learn = None
+    first_graded_interday = None
+    complete = False
+    for idx in range(len(entries) - 1, -1, -1):
+        rid, ease, rtype, ivl, factor = entries[idx]
+        graded = ease > 0
+        interday = ivl >= 1 or ivl <= -86400
+        if graded and interday:
+            first_graded_interday = idx
+        if graded and rtype == LEARN:
+            first_learn = idx
+            complete = True
+        elif rtype == MANUAL and factor == 0:  # reset
+            if first_learn is not None:
+                complete = True
+                break
+            elif first_graded_interday is not None:
+                complete = False
+                break
+            else:
+                return None
+        elif first_learn is not None:
+            break
+    if first_learn is not None:
+        start = first_learn
+    elif first_graded_interday is not None:
+        start = first_graded_interday
+        complete = False
+    else:
+        return None
+    graded = [e for e in entries[start:] if e[1] > 0 and e[2] <= FILTERED]
+    return (graded, complete) if graded else None
 
 
 def card_histories(rows):
     """rows: (cid, id_ms, ease, type, ivl, lastIvl, factor) ordered by cid, id.
 
-    Returns {cid: {"revs": [(id_ms, rating)], "complete": bool, "prior_ivl": days}}.
-    A reset ("Forget": manual entry with ivl 0) starts the history over.
-    Cram reviews in filtered decks that do not reschedule (factor 0) are skipped,
-    as are other manual entries (set due date etc.).
+    Returns {cid: {"revs": [(id_ms, rating)], "complete": bool, "start_ivl": days}}.
+    For an incomplete history the first review is turned into a starting state
+    with 90% stability equal to the interval it set (like Anki's SM-2 conversion).
     """
+    per_card = {}
+    for cid, rid, ease, rtype, ivl, _last_ivl, factor in rows:
+        per_card.setdefault(cid, []).append((rid, ease, rtype, ivl, factor))
     out = {}
-    for cid, rid, ease, rtype, ivl, last_ivl, factor in rows:
-        h = out.get(cid)
-        if rtype == REVLOG_MANUAL or ease == 0:
-            if rtype == REVLOG_MANUAL and ivl == 0 and h is not None:
-                del out[cid]  # card was reset: history starts again
+    for cid, entries in per_card.items():
+        sel = _select(entries)
+        if sel is None:
             continue
-        if not 1 <= ease <= 4 or rtype > REVLOG_MANUAL:
-            continue
-        if rtype == REVLOG_FILTERED and factor == 0:
-            continue
-        if h is None:
-            h = out[cid] = {
-                "revs": [],
-                "complete": rtype == REVLOG_LEARN,
-                # days before the first known review (imported/partial history)
-                "prior_ivl": max(last_ivl, 1) if last_ivl > 0 else 1,
-            }
-        h["revs"].append((rid, ease))
+        graded, complete = sel
+        out[cid] = {
+            "revs": [(e[0], e[1]) for e in graded],
+            "complete": complete,
+            "start_ivl": max(graded[0][3], 1) if not complete else None,
+        }
     return out
 
 
 def replay(fsrs7, w, hist):
     """Final (s, f, d) state for one history."""
-    st = None
-    if not hist["complete"]:
-        st = fsrs7.from_s90(w, hist["prior_ivl"], 5.0)
-    last = None
-    for rid, ease in hist["revs"]:
-        if st is None:
-            st = fsrs7.init_state(w, ease)
-        else:
-            t = hist["prior_ivl"] if last is None else (rid - last) / MS_PER_DAY
-            st = fsrs7.step(w, st, t, ease)
+    revs = hist["revs"]
+    if hist["complete"]:
+        st = fsrs7.init_state(w, revs[0][1])
+    else:
+        st = fsrs7.from_s90(w, hist["start_ivl"], 5.0)
+    last = revs[0][0]
+    for rid, ease in revs[1:]:
+        st = fsrs7.step(w, st, (rid - last) / MS_PER_DAY, ease)
         last = rid
     return st

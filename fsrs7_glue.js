@@ -49,10 +49,12 @@
   var curReview = curN.review || (curN.relearning && curN.relearning.review) || null;
   var prev = null, elapsed = 0;
 
-  if (cur.s7 !== undefined && cur.f7 !== undefined && cur.d7 !== undefined && cur.t7 !== undefined) {
+  if (curKind === "new") {
+    prev = null; // also after "Reset": a stored state from before no longer applies
+  } else if (cur.s7 !== undefined && cur.f7 !== undefined && cur.d7 !== undefined && cur.t7 !== undefined) {
     prev = { s: +cur.s7, f: +cur.f7, d: +cur.d7 };
     elapsed = Math.max(0, (now - +cur.t7) / 86400);
-  } else if (curKind !== "new") {
+  } else {
     // Reviewed before the add-on (or before a rebuild reached this card):
     // bootstrap from Anki's memory state or from the current interval.
     var ms = (curReview && curReview.memoryState) ||
@@ -80,15 +82,38 @@
     return Math.floor(lo + x * (hi - lo + 1));
   }
 
-  function reviewTemplate(n) {
-    var src = n.review || (n.relearning && n.relearning.review) || curReview || {};
-    return {
+  // Anki's own memory state (FSRS-6 when FSRS is on, absent when off) is never
+  // changed: it is what Anki writes into the review log, so leaving it alone
+  // keeps the log identical to Anki's own and lets Anki's FSRS-6 tracking
+  // continue in the background.
+  function ankiMemory(n) {
+    if (!n) return undefined;
+    if (n.review) return n.review.memoryState;
+    if (n.learning) return n.learning.memoryState;
+    if (n.relearning) return n.relearning.review.memoryState || n.relearning.learning.memoryState;
+    return undefined;
+  }
+  // Ease Anki would give a card graduating now (the deck's initial ease for
+  // learning cards); Anki keeps updating ease as usual.
+  function siblingEase() {
+    for (var i = 0; i < 4; i++) {
+      var hh = holder(states[["easy", "good", "hard", "again"][i]]);
+      var nn = hh && hh.obj[hh.key];
+      if (nn && nn.review && nn.review.easeFactor) return nn.review.easeFactor;
+    }
+    return 2.5;
+  }
+  function reviewTemplate(n, mem) {
+    var src = n.review || (n.relearning && n.relearning.review) || curReview || null;
+    var rv = {
       scheduledDays: 1,
-      elapsedDays: src.elapsedDays || 0,
-      easeFactor: src.easeFactor || 2.5,
-      lapses: src.lapses || 0,
-      leeched: !!src.leeched,
+      elapsedDays: src ? src.elapsedDays || 0 : 0,
+      easeFactor: src && src.easeFactor ? src.easeFactor : siblingEase(),
+      lapses: src ? src.lapses || 0 : 0,
+      leeched: src ? !!src.leeched : false,
     };
+    if (mem) rv.memoryState = mem;
+    return rv;
   }
 
   var names = ["again", "hard", "good", "easy"], days = {};
@@ -101,37 +126,26 @@
     var h = holder(states[nm]);
     if (!h) continue;
     var n = h.obj[h.key], k = kind(n);
-    var mem = { stability: FSRS7.interval(w, next, 0.9), difficulty: next.d };
+    var mem = ankiMemory(n);
     var ivl = FSRS7.interval(w, next, dr);
 
     if (C.fsrsLearningSteps !== false && (k === "learning" || k === "relearning" ||
         (k === "review" && rating === 1))) {
       if (ivl >= 1) {
         // graduate (or stay in review after a lapse) with an FSRS-7 interval
-        var rv = reviewTemplate(n);
-        rv.memoryState = mem;
-        n = { review: rv };
+        n = { review: reviewTemplate(n, mem) };
       } else {
         var secs = Math.max(minSecs, Math.round(ivl * 86400));
-        var ln = { remainingSteps: 1, scheduledSecs: secs, elapsedSecs: 0, memoryState: mem };
+        var ln = { remainingSteps: 1, scheduledSecs: secs, elapsedSecs: 0 };
+        if (mem) ln.memoryState = mem;
         if (k === "learning" || curKind === "new" || curKind === "learning") n = { learning: ln };
-        else {
-          var back = reviewTemplate(n);
-          back.memoryState = mem;
-          n = { relearning: { review: back, learning: ln } };
-        }
+        else n = { relearning: { review: reviewTemplate(n, mem), learning: ln } };
       }
       h.obj[h.key] = n;
       k = kind(n);
     }
     if (k === "review") {
-      n.review.memoryState = mem;
       days[nm] = { st: n.review, ivl: Math.min(Math.max(fuzz(ivl), 1), maxIvl) };
-    } else if (k === "learning") {
-      n.learning.memoryState = mem;
-    } else if (k === "relearning") {
-      n.relearning.learning.memoryState = mem;
-      n.relearning.review.memoryState = mem;
     }
   }
   // Keep hard <= good < easy like Anki does.

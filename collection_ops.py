@@ -1,0 +1,399 @@
+"""Everything the add-on does to a collection. No GUI imports, so it can be tested
+against the real Anki backend.
+
+What the add-on writes, and nothing else:
+1. its block in the custom scheduling script (config `cardStateCustomizer`),
+   between BEGIN/END markers, in front of any code that was already there;
+2. its settings (config `fsrs7SyncConfig`);
+3. four keys in each card's customData: s7, f7, d7, t7.
+Scheduling itself goes through Anki's normal answer path, so cards, review log
+entries and Anki's own memory state (FSRS-6 when FSRS is on) are exactly what
+Anki writes. The optional reschedule in the rebuild uses Anki's own
+"Set due date", which is undoable and logged in the review log.
+`remove_from_collection` takes out 1 and 3 and switches 2 off.
+"""
+import json
+import os
+import random
+from types import SimpleNamespace
+
+from . import fsrs7, history
+
+ADDON_DIR = os.path.dirname(__file__)
+CONFIG_KEY = "fsrs7SyncConfig"
+SCRIPT_KEY = "cardStateCustomizer"
+BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
+END = "// ==== END FSRS7-SYNC ===="
+CD_KEYS = ("s7", "f7", "d7", "t7")
+SCHEMA_VERSION = 2
+MS_PER_DAY = 86_400_000
+QUEUE_REVIEW = 2
+TYPE_REVIEW = 2
+
+# settings the scheduler script reads
+SCRIPT_KEYS = ("enabled", "params", "retention", "maxInterval", "fuzz", "fsrsLearningSteps",
+               "minLearningSecs", "onlyListedDecks", "decks")
+
+DEFAULT_CONFIG = {
+    "enabled": True,
+    "params": fsrs7.DEFAULT_PARAMETERS,
+    "retention": 0.9,
+    "maxInterval": 36500,
+    "fuzz": True,
+    # FSRS-7 decides learning/relearning delays and when cards graduate.
+    "fsrsLearningSteps": True,
+    "minLearningSecs": 60,
+    "onlyListedDecks": False,
+    # e.g. [{"deck": "Japanese", "retention": 0.85, "params": [34 numbers]}]
+    "decks": [],
+    "optimizerEpochs": 5,
+    "optimizerMaxReviews": 200000,
+}
+
+
+def _read(name):
+    with open(os.path.join(ADDON_DIR, name), encoding="utf-8") as f:
+        return f.read()
+
+
+# ---------------------------------------------------------------- config & script
+
+def get_config(col):
+    cfg = dict(DEFAULT_CONFIG)
+    cfg.update(col.get_config(CONFIG_KEY, {}) or {})
+    return cfg
+
+
+def validate(cfg):
+    def ok_params(p):
+        return isinstance(p, list) and len(p) == 34 and all(isinstance(x, (int, float)) for x in p)
+
+    if not ok_params(cfg["params"]):
+        return "params must be a list of exactly 34 numbers (FSRS-7)."
+    if not 0.5 <= float(cfg["retention"]) <= 0.99:
+        return "retention must be between 0.5 and 0.99."
+    for r in cfg.get("decks", []):
+        if "deck" not in r:
+            return "each deck rule needs a 'deck' name."
+        if "params" in r and not ok_params(r["params"]):
+            return f"deck rule {r['deck']}: params must be 34 numbers."
+        if "retention" in r and not 0.5 <= float(r["retention"]) <= 0.99:
+            return f"deck rule {r['deck']}: retention must be between 0.5 and 0.99."
+    return None
+
+
+def build_block(cfg):
+    script_cfg = {k: cfg[k] for k in SCRIPT_KEYS if k in cfg}
+    return "\n".join([
+        BEGIN,
+        "var FSRS7_CONFIG = " + json.dumps(script_cfg) + ";",
+        _read("fsrs7_core.js"),
+        _read("fsrs7_glue.js"),
+        END,
+    ])
+
+
+def strip_block(script, legacy=False):
+    """The script without our block, byte for byte as the user's own code was.
+
+    We always insert `block + "\\n"` in front of the existing code, so removing
+    exactly that restores it. Version 1 inserted "\\n\\n" (legacy=True).
+    """
+    if BEGIN not in script or END not in script:
+        return script
+    a = script.index(BEGIN)
+    b = script.index(END) + len(END)
+    for _ in range(2 if legacy else 1):
+        if script[b:b + 1] == "\n":
+            b += 1
+    return script[:a] + script[b:]
+
+
+def installed_in_collection(col):
+    return BEGIN in (col.get_config(SCRIPT_KEY, "") or "")
+
+
+def install(col, cfg, undoable=False):
+    """Write settings and our block, keeping the user's own scheduling code as is."""
+    cfg = dict(cfg, schemaVersion=SCHEMA_VERSION)
+    col.set_config(CONFIG_KEY, cfg, undoable=undoable)
+    other = strip_block(col.get_config(SCRIPT_KEY, "") or "")
+    col.set_config(SCRIPT_KEY, build_block(cfg) + "\n" + other, undoable=undoable)
+
+
+def pause(col, undoable=False):
+    """Stop FSRS-7 scheduling but keep the per-card states."""
+    col.set_config(SCRIPT_KEY, strip_block(col.get_config(SCRIPT_KEY, "") or ""), undoable=undoable)
+    saved = col.get_config(CONFIG_KEY, None)
+    if saved is not None:
+        col.set_config(CONFIG_KEY, dict(saved, enabled=False), undoable=undoable)
+
+
+def deck_rule(cfg, deck_name):
+    best = None
+    for r in cfg.get("decks", []):
+        if deck_name == r["deck"] or deck_name.startswith(r["deck"] + "::"):
+            if best is None or len(r["deck"]) > len(best["deck"]):
+                best = r
+    return best
+
+
+def params_and_retention(cfg, deck_name):
+    rule = deck_rule(cfg, deck_name)
+    w = rule["params"] if rule and "params" in rule else cfg["params"]
+    dr = rule["retention"] if rule and "retention" in rule else cfg["retention"]
+    return rule, w, dr
+
+
+# ---------------------------------------------------------------- per-card data
+
+def _load_cd(card):
+    try:
+        data = json.loads(card.custom_data) if card.custom_data else {}
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _dump_cd(data):
+    if not data:
+        return ""
+    return json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+
+
+def card_state(card):
+    """The card's stored FSRS-7 state as ((s, f, d), t7) or None."""
+    data = _load_cd(card)
+    try:
+        return (float(data["s7"]), float(data["f7"]), float(data["d7"])), float(data["t7"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def strip_card_keys(card):
+    """Remove only our keys from customData. True if the card changed."""
+    data = _load_cd(card)
+    if not any(k in data for k in CD_KEYS):
+        return False
+    for k in CD_KEYS:
+        data.pop(k, None)
+    card.custom_data = _dump_cd(data)
+    return True
+
+
+def cards_with_states(col):
+    cids = col.db.list("select id from cards where data like '%s7%'")
+    out = []
+    for cid in cids:
+        card = col.get_card(cid)
+        if any(k in _load_cd(card) for k in CD_KEYS):
+            out.append(card)
+    return out
+
+
+def read_histories(col):
+    rows = col.db.all(
+        "select cid, id, ease, type, ivl, lastIvl, factor from revlog order by cid, id"
+    )
+    return history.card_histories(rows)
+
+
+def fuzz_days(ivl, seed):
+    """Same fuzz ranges as the scheduler script."""
+    if ivl < 2.5:
+        return max(1, round(ivl))
+    delta = 1.0
+    for lo, hi, f in ((2.5, 7, 0.15), (7, 20, 0.1), (20, float("inf"), 0.05)):
+        delta += f * max(min(ivl, hi) - lo, 0)
+    lo, hi = max(2, round(ivl - delta)), round(ivl + delta)
+    return random.Random(seed).randint(lo, hi)
+
+
+# ---------------------------------------------------------------- rebuild
+
+def rebuild_states(col, cfg, reschedule):
+    """Replay every card's history with FSRS-7 into customData; optionally move
+    review cards' due dates with Anki's own Set due date. One undo step."""
+    hists = read_histories(col)
+    deck_names = {d.id: d.name for d in col.decks.all_names_and_ids()}
+    today = col.sched.today
+    cutoff_ms = col.sched.day_cutoff * 1000
+    changed, skipped = [], 0
+    due_groups = {}
+    skipped_filtered = 0
+    for cid, h in hists.items():
+        try:
+            card = col.get_card(cid)
+        except Exception:
+            continue  # deleted card, orphaned review log rows
+        rule, w, dr = params_and_retention(cfg, deck_names.get(card.odid or card.did, ""))
+        if cfg.get("onlyListedDecks") and not rule:
+            continue
+        st = history.replay(fsrs7, w, h)
+        last = h["revs"][-1][0]
+        data = _load_cd(card)
+        data.update({
+            "s7": float(f"{st[0]:.5g}"), "f7": float(f"{st[1]:.5g}"),
+            "d7": float(f"{st[2]:.5g}"), "t7": last // 1000,
+        })
+        encoded = _dump_cd(data)
+        if len(encoded.encode()) > 100:  # Anki's customData limit
+            skipped += 1
+            continue
+        if encoded != card.custom_data:
+            card.custom_data = encoded
+            changed.append(card)
+        # Only plain review cards: Set due date would unsuspend/unbury cards and
+        # pull cards out of filtered decks.
+        if reschedule and card.type == TYPE_REVIEW and card.queue == QUEUE_REVIEW:
+            if card.odid:
+                skipped_filtered += 1
+                continue
+            ivl = min(fuzz_days(fsrs7.interval(w, st, dr), cid), int(cfg["maxInterval"]))
+            days_ago = max(0, (cutoff_ms - last) // MS_PER_DAY)
+            target = today - days_ago + ivl
+            if target != card.due:
+                due_groups.setdefault(max(0, target - today), []).append(cid)
+
+    # cards whose history no longer counts (e.g. reset to new) lose stale states
+    for card in cards_with_states(col):
+        if card.id not in hists and strip_card_keys(card):
+            changed.append(card)
+
+    undo = col.add_custom_undo_entry("FSRS-7: rebuild memory states")
+    if changed:
+        col.update_cards(changed)
+    for days, cids in sorted(due_groups.items()):
+        col.sched.set_due_date(cids, str(days))
+    changes = col.merge_undo_entries(undo)
+    return SimpleNamespace(
+        changes=changes, count=len(changed), skipped=skipped,
+        moved=sum(len(v) for v in due_groups.values()), skipped_filtered=skipped_filtered,
+    )
+
+
+# ---------------------------------------------------------------- removal & repair
+
+def fsrs_enabled(col):
+    return bool(col.get_config("fsrs", False))
+
+
+def _restore_anki_memory_state(col, card, fsrs_on):
+    """Set Anki's memory state to what Anki itself computes from the review log
+    (FSRS on), or clear it like Anki does when FSRS is off. True if changed."""
+    from anki.cards import FSRSMemoryState
+
+    before = card.memory_state
+    if fsrs_on:
+        cms = col.compute_memory_state(card.id)
+        if cms.stability is None:
+            new = None
+        else:
+            new = FSRSMemoryState(stability=cms.stability, difficulty=cms.difficulty)
+    else:
+        new = None
+    if (before is None) != (new is None) or (
+        before is not None and (abs(before.stability - new.stability) > 1e-4
+                                or abs(before.difficulty - new.difficulty) > 1e-4)):
+        card.memory_state = new
+        return True
+    return False
+
+
+def repair_memory_states(col):
+    """Version 1 wrote FSRS-7 values into Anki's memory state. Put back Anki's own
+    values on every card the add-on touched. One undo step."""
+    fsrs_on = fsrs_enabled(col)
+    changed = [c for c in cards_with_states(col) if _restore_anki_memory_state(col, c, fsrs_on)]
+    undo = col.add_custom_undo_entry("FSRS-7: restore Anki memory states")
+    if changed:
+        col.update_cards(changed)
+    cfg = col.get_config(CONFIG_KEY, None)
+    if cfg is not None:
+        col.set_config(CONFIG_KEY, dict(cfg, memoryRepairNeeded=False), undoable=True)
+    return SimpleNamespace(changes=col.merge_undo_entries(undo), count=len(changed))
+
+
+def remove_from_collection(col, repair_memory=False, forget_settings=False):
+    """Undo everything the add-on put into the collection. One undo step.
+
+    - our block is cut out of the custom scheduling script (your own code stays
+      byte for byte);
+    - s7/f7/d7/t7 are removed from customData (other keys stay);
+    - settings are switched off but kept (they hold your optimized parameters),
+      unless forget_settings;
+    - repair_memory: also restore Anki's own memory states (only needed after
+      version 1 of the add-on).
+    Review log, notes and every other card field are not touched.
+    """
+    fsrs_on = fsrs_enabled(col)
+    changed, fixed = [], 0
+    for card in cards_with_states(col):
+        touched = strip_card_keys(card)
+        if repair_memory and _restore_anki_memory_state(col, card, fsrs_on):
+            fixed += 1
+            touched = True
+        if touched:
+            changed.append(card)
+
+    undo = col.add_custom_undo_entry("Remove FSRS-7 Sync from collection")
+    script = col.get_config(SCRIPT_KEY, "") or ""
+    had_script = BEGIN in script
+    if had_script:
+        col.set_config(SCRIPT_KEY, strip_block(script), undoable=True)
+    saved = col.get_config(CONFIG_KEY, None)
+    if saved is not None:
+        if forget_settings:
+            col.remove_config(CONFIG_KEY)  # not undoable in Anki
+        else:
+            col.set_config(CONFIG_KEY, dict(saved, enabled=False, memoryRepairNeeded=False),
+                           undoable=True)
+    if changed:
+        col.update_cards(changed)
+    return SimpleNamespace(
+        changes=col.merge_undo_entries(undo), cards=len(changed),
+        memory_fixed=fixed, script_removed=had_script,
+    )
+
+
+def migrate(col):
+    """Bring a collection set up by an older version up to date.
+    Returns True if version 1 left FSRS-7 values in Anki's memory states."""
+    saved = col.get_config(CONFIG_KEY, None)
+    if saved is None or saved.get("schemaVersion", 1) >= SCHEMA_VERSION:
+        return bool(saved and saved.get("memoryRepairNeeded"))
+    script = col.get_config(SCRIPT_KEY, "") or ""
+    if BEGIN in script:
+        # version 1 separated its block with "\n\n" and trimmed the user's code
+        col.set_config(SCRIPT_KEY, strip_block(script, legacy=True))
+    cfg = dict(DEFAULT_CONFIG)
+    cfg.update(saved)
+    cfg["schemaVersion"] = SCHEMA_VERSION
+    cfg["memoryRepairNeeded"] = True
+    col.set_config(CONFIG_KEY, cfg)
+    if cfg.get("enabled"):
+        install(col, cfg)
+    return True
+
+
+def card_fsrs7_info(col, card, cfg=None):
+    """FSRS-7 numbers for one card (read only)."""
+    import time
+
+    found = card_state(card)
+    if found is None:
+        return None
+    st, t7 = found
+    cfg = cfg or get_config(col)
+    _, w, dr = params_and_retention(cfg, col.decks.name(card.odid or card.did))
+    elapsed = max(0.0, (time.time() - t7) / 86400)
+    return {
+        "stability": fsrs7.s90(w, st),
+        "slow": st[0],
+        "fast": st[1],
+        "difficulty": st[2],
+        "retrievability": fsrs7.retrievability(w, elapsed, st),
+        "interval": fsrs7.interval(w, st, dr),
+        "retention": dr,
+        "last_answer": t7,
+    }
