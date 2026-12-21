@@ -1,16 +1,23 @@
-"""FSRS-7 parameter optimizer in pure Python, following fsrs-rs's FSRS-7 recipe:
+"""FSRS-7 parameter optimizer in pure Python, following fsrs-rs's FSRS-7 training
+(src/training.rs, training_v7.rs at the revision JSchoreels/anki pins):
 
 - every review after a card's first is a training item (same-day ones included),
-- items are weighted by recency (0.25 + 0.75 * rank^3, oldest to newest),
-- loss = weighted binary cross-entropy + L2 pull toward the defaults scaled by
-  fsrs-rs's PARAMS_STDDEV (weight 0.3333),
-- Adam (lr 0.0118, betas 0.7/0.98), parameters clipped to fsrs-rs's bounds after
-  every step,
-- initial stabilities w0..w3 are first fitted per first rating,
+  no outlier filter, at most 256 reviews of history per item;
+- items are weighted by recency in review-time order:
+  0.0667 + 0.9333 * (i / n) ** 11.25 (0-based i, n items);
+- no pre-training: it starts from the default parameters;
+- batches: whole cards sorted by length, up to 512 predictions each, in a
+  shuffled order every epoch; 9 epochs;
+- per batch: the summed weighted binary cross-entropy plus an L2 pull toward
+  the starting parameters, scaled by fsrs-rs's PARAMS_STDDEV, weight 0.3333 and
+  batch size / dataset size;
+- Adam (betas 0.7/0.98) with a cosine-annealed learning rate from 0.0118 over
+  all steps; parameters clipped to fsrs-rs's bounds after every step;
 - the result is kept only if its log loss beats the current parameters.
 
-Gradients are exact (forward-mode dual numbers), like fsrs-rs's Dual35 trainer.
-fsrs-rs's optional scheduling penalties are not included.
+Gradients are exact (forward-mode dual numbers). fsrs-rs's optional schedule
+penalties are off, as in the Anki fork. The random batch order differs from
+fsrs-rs's, so results agree closely but not to the last digit.
 """
 import math
 import random
@@ -28,6 +35,10 @@ PARAMS_STDDEV = [
     0.2596, 0.0798, 0.0682, 0.1282, 0.1397, 0.1407, 0.1489, 0.2, 0.15, 0.15,
 ]
 INIT_S_MAX = 100.0
+EPOCHS = 9
+BATCH_ITEMS = 512
+MAX_SEQ_LEN = 256
+P_CLAMP = 1e-5
 
 
 class Cancelled(Exception):
@@ -76,18 +87,22 @@ def build_dataset(histories, max_reviews=None, seed=42):
             kept.append(revs)
             n += len(revs) - 1
         cards = kept
-    # recency rank over all items, oldest first
+    cards = [revs[:MAX_SEQ_LEN] for revs in cards]
+    # recency over all items in review-time order (fsrs-rs fsrs7_recency_weight)
     stamps = sorted(rid for revs in cards for rid, _ in revs[1:])
-    count = len(stamps)
+    count = max(len(stamps), 1)
     rank = {rid: i for i, rid in enumerate(stamps)}
-    denom = max(count - 1, 1)
     data = []
     for revs in cards:
         ratings = [e for _, e in revs]
         deltas = [0.0] + [(revs[i][0] - revs[i - 1][0]) / MS_PER_DAY for i in range(1, len(revs))]
-        weights = [0.0] + [0.25 + 0.75 * (rank[revs[i][0]] / denom) ** 3 for i in range(1, len(revs))]
+        weights = [0.0] + [recency_weight(rank[revs[i][0]], count) for i in range(1, len(revs))]
         data.append((ratings, deltas, weights))
     return data
+
+
+def recency_weight(index, count):
+    return 0.0667 + 0.9333 * (index / max(count, 1)) ** 11.25
 
 
 def _card_loss(w, card):
@@ -97,7 +112,7 @@ def _card_loss(w, card):
     loss = 0.0
     for i in range(1, len(ratings)):
         r = fsrs7.retrievability(w, deltas[i], st)
-        r = min(max(r, 1e-6), 1 - 1e-6)
+        r = min(max(r, P_CLAMP), 1 - P_CLAMP)
         y = ratings[i] > 1
         loss = loss - weights[i] * fsrs7.dlog(r if y else 1 - r)
         st = fsrs7.step(w, st, deltas[i], ratings[i])
@@ -111,72 +126,75 @@ def evaluate(w, data):
     return total / wsum if wsum else float("nan")
 
 
-def _fit_initial_stability(w, data):
-    """Grid-fit w0..w3 on each card's second review (like fsrs-rs's pretrain)."""
-    w = list(w)
-    grid = [10 ** (k / 20) for k in range(-40, 41)]  # 0.01 .. 100 days
-    for r in range(1, 5):
-        items = []
-        for ratings, deltas, weights in data:
-            if ratings[0] == r:
-                items.append((deltas[1], ratings[1] > 1, weights[1]))
-        if len(items) < 20:
-            continue
-        d0 = min(max(fsrs7._init_d(w, r), 1), 10)
-        best, best_loss = w[r - 1], float("inf")
-        for s in grid:
-            st = (s, 0.8 * s, d0)
-            loss = 0.0
-            for t, y, wt in items:
-                p = min(max(fsrs7.retrievability(w, t, st), 1e-6), 1 - 1e-6)
-                loss -= wt * math.log(p if y else 1 - p)
-            if loss < best_loss:
-                best, best_loss = s, loss
-        w[r - 1] = best
-    return clip(w)
+def _batches(data, batch_items=BATCH_ITEMS):
+    """fsrs-rs build_windowed_batches: whole cards sorted by length (stable), a
+    batch closed before it would exceed `batch_items` predictions."""
+    order = sorted(range(len(data)), key=lambda i: len(data[i][0]))
+    batches, current, n = [], [], 0
+    for i in order:
+        k = len(data[i][0]) - 1
+        if current and n + k > batch_items:
+            batches.append((current, n))
+            current, n = [], 0
+        current.append(i)
+        n += k
+    if current:
+        batches.append((current, n))
+    return batches
 
 
-def optimize(data, start=None, epochs=5, batch_items=512, progress=None, seed=42):
+class _CosineLR:
+    """fsrs-rs CosineAnnealingLR (eta_min 0): step() gives the rate for each step."""
+
+    def __init__(self, t_max, init_lr):
+        self.t_max, self.init_lr, self.count, self.lr = float(t_max), init_lr, -1.0, init_lr
+
+    def step(self):
+        self.count += 1.0
+        t, T = self.count, self.t_max
+        if t == 0:
+            self.lr = self.init_lr
+        elif (t - 1 - T) % (2 * T) == 0:
+            self.lr = self.init_lr * (1 - math.cos(math.pi / T)) / 2
+        else:
+            self.lr = (1 + math.cos(math.pi * t / T)) / (1 + math.cos(math.pi * (t - 1) / T)) * self.lr
+        return self.lr
+
+
+def optimize(data, start=None, epochs=EPOCHS, batch_items=BATCH_ITEMS, progress=None, seed=42):
     """Returns (params, loss_before, loss_after, used_new)."""
     if not data:
         raise ValueError("not enough review history to optimize")
     start = list(start or fsrs7.DEFAULT_PARAMETERS)
     loss_before = evaluate(start, data)
-    defaults = fsrs7.DEFAULT_PARAMETERS
 
-    w = _fit_initial_stability(list(defaults), data)
+    w = list(fsrs7.DEFAULT_PARAMETERS)  # FSRS-7 has no pre-training
+    anchor = list(w)
     total_items = sum(len(c[0]) - 1 for c in data)
+    batches = _batches(data, batch_items)
+    schedule = _CosineLR(len(batches) * epochs, LR)
     m = [0.0] * 34
     v = [0.0] * 34
     t_step = 0
     rng = random.Random(seed)
-    order = list(range(len(data)))
+    order = list(range(len(batches)))
     done_items, all_items = 0, total_items * epochs
 
     for _ in range(epochs):
         rng.shuffle(order)
-        batch, n = [], 0
-        for idx in order + [None]:
-            if idx is not None:
-                batch.append(data[idx])
-                n += len(data[idx][0]) - 1
-                if n < batch_items:
-                    continue
-            if not batch:
-                break
+        for b in order:
+            members, n = batches[b]
             wd = [Dual.var(x, i) for i, x in enumerate(w)]
             grad = [0.0] * 34
-            wsum = 0.0
-            for card in batch:
-                l = _card_loss(wd, card)
+            for idx in members:  # summed weighted BCE, as fsrs-rs windowed_grad
+                l = _card_loss(wd, data[idx])
                 if isinstance(l, Dual):
                     for i, g in enumerate(l.g):
                         grad[i] += g
-                wsum += sum(card[2])
-            grad = [g / max(wsum, 1e-9) for g in grad]
-            # L2 toward defaults, spread over the whole dataset
+            scale = L2_WEIGHT * n / max(total_items, 1)
             for i in range(34):
-                grad[i] += L2_WEIGHT * 2 * (w[i] - defaults[i]) / PARAMS_STDDEV[i] ** 2 / total_items
+                grad[i] += 2 * (w[i] - anchor[i]) / PARAMS_STDDEV[i] ** 2 * scale
+            lr = schedule.step()
             t_step += 1
             for i in range(34):
                 g = grad[i] if math.isfinite(grad[i]) else 0.0
@@ -184,12 +202,11 @@ def optimize(data, start=None, epochs=5, batch_items=512, progress=None, seed=42
                 v[i] = BETA2 * v[i] + (1 - BETA2) * g * g
                 mh = m[i] / (1 - BETA1 ** t_step)
                 vh = v[i] / (1 - BETA2 ** t_step)
-                w[i] -= LR * mh / (math.sqrt(vh) + EPS)
+                w[i] -= lr * mh / (math.sqrt(vh) + EPS)
             w = clip(w)
             done_items += n
             if progress and progress(done_items, all_items) is False:
                 raise Cancelled()
-            batch, n = [], 0
 
     w = [round(x, 4) for x in w]
     loss_after = evaluate(w, data)

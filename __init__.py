@@ -5,6 +5,7 @@ script, which syncs and which AnkiDroid and AnkiMobile run too; each card's
 FSRS-7 state lives in its customData. See collection_ops.py for exactly what is
 written, and "Remove FSRS-7 from collection" for taking it all out again.
 """
+import hashlib
 import json
 import time
 
@@ -63,10 +64,13 @@ def on_settings():
     if not d.exec():
         return
     try:
+        value = d.value()
+        if not isinstance(value, dict):
+            raise ValueError("the settings must be one JSON object, { ... }")
         cfg = dict(current)
-        cfg.update(d.value())
+        cfg.update(value)
     except ValueError as e:
-        showWarning(f"Invalid JSON: {e}")
+        showWarning(f"Invalid settings: {e}")
         return
     err = ops.validate(cfg)
     if err:
@@ -74,6 +78,7 @@ def on_settings():
         return
     if cfg.get("enabled"):
         ops.install(mw.col, cfg)
+        warn_other_scheduler()
     else:
         mw.col.set_config(ops.CONFIG_KEY, cfg)
     tooltip("FSRS-7 settings saved. Sync to send them to your other devices.")
@@ -140,8 +145,9 @@ def on_optimize():
         else:
             mw.col.set_config(ops.CONFIG_KEY, cfg2)
         if askUser(f"New FSRS-7 parameters saved for {target} (log loss {before:.4f} → {after:.4f}, "
-                   f"{n} reviews).\n\nRebuild memory states with them now?"):
-            run_rebuild(ask=False)
+                   f"{n} reviews).\n\nRecompute every card's FSRS-7 state with them now? This "
+                   "never overrides answers given on devices that haven't synced yet."):
+            recompute_all_states()
 
     def failed(err):
         if isinstance(err, optimizer.Cancelled):
@@ -196,6 +202,14 @@ def run_rebuild(ask=True, reschedule=False):
     CollectionOp(mw, lambda col: ops.rebuild_states(col, cfg, reschedule)).success(done).run_in_background()
 
 
+def recompute_all_states():
+    """Recompute every FSRS-7 state from the review log, the conflict-safe way
+    (see ops.save_derived). Due dates are not moved."""
+    cfg = get_config()
+    CollectionOp(mw, lambda col: ops.restore_states(col, cfg, ops.all_state_cids(col))).success(
+        lambda out: tooltip(f"FSRS-7 states recomputed for {out.count} cards.")).run_in_background()
+
+
 # ---------------------------------------------------------------- pause / remove
 
 def on_resume():
@@ -203,6 +217,7 @@ def on_resume():
     cfg["enabled"] = True
     ops.install(mw.col, cfg)
     tooltip("FSRS-7 scheduling enabled.")
+    warn_other_scheduler()
     # cards answered while it was paused get their FSRS-7 state from the review log
     run_upkeep(thorough=True)
 
@@ -399,54 +414,62 @@ def run_upkeep(after_sync=False, thorough=False):
       while FSRS-7 was paused);
     - if the existing review history was edited (e.g. FSRS Helper's "Remedy
       Hard misuse"), every state is recomputed.
-    Only our customData keys are written."""
+    Looking runs in the background; only our customData keys are written,
+    conflict-safe (see ops.save_derived)."""
     col = mw.col
     if col is None or _upkeep["running"]:
         return
     cfg = get_config()
     if not cfg.get("enabled") or not ops.installed_in_collection(col):
         return
-    if after_sync:
-        # synced reviews can carry older ids, so compare only what was seen before the sync
-        edited = _upkeep["edited_before_sync"]
-    else:
-        edited = ops.history_was_edited(col, _baseline())
+    baseline = _baseline()
+    edited_before_sync = _upkeep["edited_before_sync"]
     _upkeep["edited_before_sync"] = False
+    unrecoverable = set(_upkeep["unrecoverable"])
     thorough = thorough or after_sync
 
-    def find(col):
+    def detect(col):
+        # synced reviews can carry older ids, so after a sync only what was
+        # seen before it counts as an edit
+        edited = edited_before_sync if after_sync else ops.history_was_edited(col, baseline)
         if edited:
-            return ops.all_state_cids(col)
-        cids = set(ops.missing_state_cids(col)) - _upkeep["unrecoverable"]
-        if thorough:
-            cids |= set(ops.stale_state_cids(col)) - _upkeep["unrecoverable"]
-        return sorted(cids)
+            cids = set(ops.all_state_cids(col))
+        else:
+            cids = set(ops.missing_state_cids(col))
+            if thorough:
+                cids |= set(ops.stale_state_cids(col))
+            cids -= unrecoverable
+        return edited, sorted(cids), ops.revlog_fingerprint(col)
 
-    if not thorough and not edited and not find(col):  # the quick check, on the main thread
-        _set_baseline(ops.revlog_fingerprint(col))
-        return
-
-    def op(col):
-        cids = find(col)
+    def write(col, cids):
         out = ops.restore_states(col, cfg, cids)
         out.left = (set(ops.missing_state_cids(col)) | set(ops.stale_state_cids(col))) & set(cids)
         out.fingerprint = ops.revlog_fingerprint(col)
         return out
 
-    def done(out):
-        _upkeep["running"] = False
-        _upkeep["unrecoverable"].update(out.left)
-        _set_baseline(out.fingerprint)
-        if out.count:
-            tooltip(f"FSRS-7: {'review history changed, ' if edited else ''}"
-                    f"updated the FSRS-7 state of {out.count} cards.")
-
     def failed(err):
         _upkeep["running"] = False
         print("FSRS-7 Sync upkeep failed:", err)
 
+    def detected(res):
+        edited, cids, fingerprint = res
+        if not cids:
+            _upkeep["running"] = False
+            _set_baseline(fingerprint)
+            return
+
+        def done(out):
+            _upkeep["running"] = False
+            _upkeep["unrecoverable"].update(out.left)
+            _set_baseline(out.fingerprint)
+            if out.count:
+                tooltip(f"FSRS-7: {'review history changed, ' if edited else ''}"
+                        f"updated the FSRS-7 state of {out.count} cards.")
+
+        CollectionOp(mw, lambda col: write(col, cids)).success(done).failure(failed).run_in_background()
+
     _upkeep["running"] = True
-    CollectionOp(mw, op).success(done).failure(failed).run_in_background()
+    QueryOp(parent=mw, op=detect, success=detected).failure(failed).run_in_background()
 
 
 def on_sync_will_start():
@@ -459,9 +482,31 @@ def on_sync_did_finish():
     QTimer.singleShot(500, lambda: run_upkeep(after_sync=True))
 
 
+QUICK_CHECK_EVERY_SECS = 60
+
+
 def on_state_change(new_state, old_state):
-    if new_state in ("deckBrowser", "overview"):
+    if new_state in ("deckBrowser", "overview") and \
+            time.time() - _upkeep.get("last_quick", 0) >= QUICK_CHECK_EVERY_SECS:
+        _upkeep["last_quick"] = time.time()
         QTimer.singleShot(300, run_upkeep)
+
+
+def warn_other_scheduler():
+    """Once per distinct code: other code in the custom scheduling field that sets
+    intervals runs after FSRS-7 on every device and overrides it."""
+    col = mw.col
+    other = ops.other_scheduling_code(col) if col is not None else None
+    if not other or not ops.installed_in_collection(col):
+        return
+    digest = hashlib.sha1(other.encode("utf-8")).hexdigest()
+    if mw.pm.profile.get("fsrs7SyncOtherCodeWarned") == digest:
+        return
+    mw.pm.profile["fsrs7SyncOtherCodeWarned"] = digest
+    showWarning("Your custom scheduling (Deck Options › Advanced) also contains other code that "
+                "sets intervals, for example the old FSRS4Anki scheduler. It runs after FSRS-7 on "
+                "every device and overrides FSRS-7's intervals.\n\nTo use FSRS-7, delete that other "
+                "code there and keep the part between the BEGIN FSRS7-SYNC and END FSRS7-SYNC lines.")
 
 
 def patch_fsrs_helper():
@@ -496,6 +541,8 @@ def on_profile_open():
             CollectionOp(mw, ops.repair_memory_states).success(
                 lambda out: tooltip(f"{out.count} memory states restored.")).run_in_background()
     patch_fsrs_helper()
+    if saved and saved.get("enabled"):
+        warn_other_scheduler()
     QTimer.singleShot(3000, lambda: run_upkeep(thorough=True))
 
 

@@ -31,7 +31,19 @@ for i in [0,2,4,7,9,15,23,24,26,28,32]:
     assert abs(fd-g[i])<1e-4+1e-3*abs(fd),(i,fd,g[i])
 print("dual gradients match finite differences")
 
+# fsrs-rs FSRS-7 training pieces
+assert optimizer.recency_weight(0,100)==0.0667 and abs(optimizer.recency_weight(50,100)-(0.0667+0.9333*0.5**11.25))<1e-15
+lr=optimizer._CosineLR(40,0.0118); rates=[lr.step() for _ in range(40)]
+for t_,r_ in enumerate(rates):  # recursive form == closed form 0.5*lr0*(1+cos(pi t/T))
+    assert abs(r_-0.0118*(1+math.cos(math.pi*t_/40))/2)<1e-12,(t_,r_)
+bs=optimizer._batches(data)
+assert sorted(i for b,_ in bs for i in b)==list(range(len(data)))
+assert all(n<=512 or len(b)==1 for b,n in bs) and all(n==sum(len(data[i][0])-1 for i in b) for b,n in bs)
+lens=[len(data[i][0]) for b,_ in bs for i in b]; assert lens==sorted(lens)
+print("recency weights, cosine schedule, batches match fsrs-rs's FSRS-7 training")
+
 t=time.time()
-w,lb,la,used=optimizer.optimize(data,epochs=5)
+w,lb,la,used=optimizer.optimize(data)
+assert used and la<lb,(lb,la)
 print(f"optimize: {time.time()-t:.1f}s  logloss default={lb:.4f} fitted={la:.4f} true={optimizer.evaluate(true,data):.4f} used={used}")
 print("w4 (true 7.0):",w[4]," w24 (true 0.15):",w[24], " w9 (true 1.7):", w[9])

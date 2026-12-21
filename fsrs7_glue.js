@@ -72,7 +72,10 @@ function fsrs7Schedule() {
   var curReview = curN.review || (curN.relearning && curN.relearning.review) || null;
   var prev = null, elapsed = 0;
 
-  var stored = cur.s7 !== undefined && cur.f7 !== undefined && cur.d7 !== undefined && cur.t7 !== undefined;
+  // only real positive numbers count as a stored state (anything else was
+  // written by some other tool, and would make every interval NaN)
+  function pos(x) { var v = +x; return x !== undefined && x !== null && isFinite(v) && v > 0; }
+  var stored = pos(cur.s7) && pos(cur.f7) && pos(cur.d7) && pos(cur.t7);
   // A stored state older than the card's last answer (answered where this
   // script didn't run) would skip that answer. With FSRS on, Anki keeps a review
   // card's interval and due date in step with its last answer, so elapsedDays

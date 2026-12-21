@@ -112,7 +112,7 @@ the two in step on its own. Only its customData keys are written, with no undo
 entry:
 - **Wiped states** (customData cleared by another tool, e.g. FSRS Helper's
   *Clear custom data*): rebuilt from the review log the next time you return
-  to the deck list.
+  to the deck list (checked in the background, at most once a minute).
 - **Answers the script didn't see** (FSRS-7 was paused, or the card was answered
   on a client that doesn't run custom scheduling): at startup and after every
   sync, these cards get their state recomputed from the review log. Until then,
@@ -171,12 +171,19 @@ as without this add-on.
   them and turn off its automatic rescheduling.
 
 ## Notes
-- The optimizer follows fsrs-rs's FSRS-7 training: recency-weighted log loss over
-  all reviews (same-day included), L2 pull toward the defaults, Adam, fsrs-rs's
-  parameter bounds, exact gradients. New parameters are kept only if they beat
-  the current ones. It runs in pure Python (Anki ships no numpy): about 0.4 ms
-  per review per epoch, so 100k reviews × 5 epochs takes roughly 3–4 minutes.
-  fsrs-rs's optional scheduling penalties are not included.
+- If the custom scheduling field also holds other code that sets intervals (for
+  example the old FSRS4Anki scheduler), the add-on warns once. That code runs
+  after FSRS-7 on every device and would override it.
+- The optimizer follows fsrs-rs's FSRS-7 training step by step: every review
+  after a card's first is an item (same-day ones included, no outlier filter),
+  FSRS-7's recency weights `0.0667 + 0.9333·(i/n)^11.25`, no pre-training,
+  9 epochs over batches of whole cards (up to 512 predictions), summed weighted
+  log loss plus the L2 pull toward the defaults, Adam with a cosine-annealed
+  learning rate from 0.0118, fsrs-rs's parameter bounds, exact gradients.
+  Schedule penalties are off, as in the Anki fork. New parameters are kept only
+  if they beat the current ones. It runs in pure Python (Anki ships no numpy):
+  about 0.4 ms per review per epoch, so 100k reviews take roughly 6 minutes.
+  `optimizerEpochs` in Settings trades accuracy for speed.
 - Review history is read with the same rules as Anki's FSRS (resets, cramming,
   set-due-date entries, incomplete histories).
 - `fsrs7_core.js` / `fsrs7.py` are 1:1 ports of fsrs-rs `src/model_v7.rs`

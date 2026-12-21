@@ -388,7 +388,14 @@ def answer(setup, cid, rating, py_state, use_script=True):
 # ------------------------------------------------------------------ main
 cards = load(args.data)
 random.Random(args.seed).shuffle(cards)
-cards = [c[: args.max_reviews] for c in cards if len(c) >= 2][: args.cards]
+# Each card's history is moved into the past from today, so one spanning more
+# than 50 years would start before 1970, which Unix time (and Anki) can't hold.
+MAX_SPAN = 50 * 365 * 86400
+too_long = sum(1 for c in cards if sum(max(g, 0) for g, _ in c[1: args.max_reviews]) > MAX_SPAN)
+cards = [c[: args.max_reviews] for c in cards
+         if len(c) >= 2 and sum(max(g, 0) for g, _ in c[1: args.max_reviews]) <= MAX_SPAN][: args.cards]
+if too_long:
+    print(f"skipped {too_long} card(s) whose history spans more than 50 years")
 n_reviews = sum(len(c) for c in cards)
 print(f"{len(cards)} cards, {n_reviews} reviews sampled from {len(args.data)} file(s)")
 

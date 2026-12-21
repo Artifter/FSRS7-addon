@@ -105,3 +105,18 @@ console.log('Anki memory state untouched in every case: OK');
   keepsMem(stale);
   console.log('stored state older than the last answer -> Anki\'s memory state used instead: OK');
 }
+// A stored state that isn't made of positive numbers (another tool wrote those
+// keys) is ignored like a missing one, instead of making every interval NaN.
+{
+  const nexts = [relrn, rv(9), rv(12), rv(20)];
+  const t = Math.floor(Date.now()/1000) - 10*86400;
+  const boot = run(rv(10), nexts, {});
+  for (const bad of [{s7:'x',f7:237,d7:5,t7:t}, {s7:null,f7:237,d7:5,t7:t}, {s7:21.5,f7:-1,d7:5,t7:t}, {s7:21.5,f7:237,d7:5,t7:'soon'}]) {
+    const r = run(rv(10), nexts, bad);
+    const s = JSON.stringify(r.states);
+    if (s.includes('null') || s.includes('NaN')) throw new Error('bad interval from ' + JSON.stringify(bad) + ': ' + s);
+    if (JSON.stringify(r.states) !== JSON.stringify(boot.states)) throw new Error('bad stored state not ignored: ' + JSON.stringify(bad));
+    if (!(r.customData.good.s7 > 0)) throw new Error('no valid state stored after ' + JSON.stringify(bad));
+  }
+  console.log('stored values that are not positive numbers -> treated as no stored state: OK');
+}

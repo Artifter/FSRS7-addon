@@ -13,8 +13,10 @@ Anki writes. The optional reschedule in the rebuild uses Anki's own
 `remove_from_collection` takes out 1 and 3 and switches 2 off.
 """
 import json
+import math
 import os
 import random
+import re
 from types import SimpleNamespace
 
 from . import fsrs7, history
@@ -25,7 +27,7 @@ SCRIPT_KEY = "cardStateCustomizer"
 BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
 END = "// ==== END FSRS7-SYNC ===="
 CD_KEYS = ("s7", "f7", "d7", "t7")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MS_PER_DAY = 86_400_000
 QUEUE_REVIEW = 2
 TYPE_REVIEW = 2
@@ -46,7 +48,7 @@ DEFAULT_CONFIG = {
     "onlyListedDecks": False,
     # e.g. [{"deck": "Japanese", "retention": 0.85, "params": [34 numbers]}]
     "decks": [],
-    "optimizerEpochs": 5,
+    "optimizerEpochs": 9,  # fsrs-rs's FSRS-7 default
     "optimizerMaxReviews": 200000,
 }
 
@@ -64,20 +66,40 @@ def get_config(col):
     return cfg
 
 
-def validate(cfg):
-    def ok_params(p):
-        return isinstance(p, list) and len(p) == 34 and all(isinstance(x, (int, float)) for x in p)
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
-    if not ok_params(cfg["params"]):
+
+def validate(cfg):
+    """None if the settings are usable, else a message saying what is wrong."""
+    def ok_params(p):
+        return isinstance(p, list) and len(p) == 34 and all(_num(x) for x in p)
+
+    def ok_retention(r):
+        return _num(r) and 0.5 <= r <= 0.99
+
+    if not ok_params(cfg.get("params")):
         return "params must be a list of exactly 34 numbers (FSRS-7)."
-    if not 0.5 <= float(cfg["retention"]) <= 0.99:
-        return "retention must be between 0.5 and 0.99."
-    for r in cfg.get("decks", []):
-        if "deck" not in r:
+    if not ok_retention(cfg.get("retention")):
+        return "retention must be a number between 0.5 and 0.99."
+    if not (_num(cfg.get("maxInterval")) and 1 <= cfg["maxInterval"] <= 36500):
+        return "maxInterval must be a number of days between 1 and 36500."
+    if not (_num(cfg.get("minLearningSecs")) and 1 <= cfg["minLearningSecs"] < 86400):
+        return "minLearningSecs must be a number of seconds between 1 and 86399."
+    for key in ("enabled", "fuzz", "fsrsLearningSteps", "onlyListedDecks"):
+        if not isinstance(cfg.get(key), bool):
+            return f"{key} must be true or false."
+    for key in ("optimizerEpochs", "optimizerMaxReviews"):
+        if not (_num(cfg.get(key)) and cfg[key] >= 1):
+            return f"{key} must be a positive number."
+    if not isinstance(cfg.get("decks"), list):
+        return 'decks must be a list, e.g. [{"deck": "Japanese", "retention": 0.85}].'
+    for r in cfg["decks"]:
+        if not isinstance(r, dict) or not isinstance(r.get("deck"), str) or not r["deck"]:
             return "each deck rule needs a 'deck' name."
         if "params" in r and not ok_params(r["params"]):
             return f"deck rule {r['deck']}: params must be 34 numbers."
-        if "retention" in r and not 0.5 <= float(r["retention"]) <= 0.99:
+        if "retention" in r and not ok_retention(r["retention"]):
             return f"deck rule {r['deck']}: retention must be between 0.5 and 0.99."
     return None
 
@@ -107,6 +129,18 @@ def strip_block(script, legacy=False):
         if script[b:b + 1] == "\n":
             b += 1
     return script[:a] + script[b:]
+
+
+# Code that sets intervals or learning delays itself (e.g. the old FSRS4Anki
+# custom scheduler). It runs after our block, on every device, and would
+# override FSRS-7.
+_SETS_INTERVALS = re.compile(r"scheduled(Days|Secs)\s*=(?!=)")
+
+
+def other_scheduling_code(col):
+    """The rest of the custom scheduling script, if it sets intervals itself."""
+    other = strip_block(col.get_config(SCRIPT_KEY, "") or "")
+    return other if _SETS_INTERVALS.search(other) else None
 
 
 def installed_in_collection(col):
@@ -189,9 +223,12 @@ def card_state(card):
     """The card's stored FSRS-7 state as ((s, f, d), t7) or None."""
     data = _load_cd(card)
     try:
-        return (float(data["s7"]), float(data["f7"]), float(data["d7"])), float(data["t7"])
+        values = float(data["s7"]), float(data["f7"]), float(data["d7"]), float(data["t7"])
     except (KeyError, TypeError, ValueError):
         return None
+    if not all(math.isfinite(v) and v > 0 for v in values):
+        return None  # written by something else; the script ignores it too
+    return values[:3], values[3]
 
 
 def strip_card_keys(card):
@@ -532,20 +569,26 @@ def migrate(col):
     """Bring a collection set up by an older version up to date.
     Returns True if version 1 left FSRS-7 values in Anki's memory states."""
     saved = col.get_config(CONFIG_KEY, None)
-    if saved is None or saved.get("schemaVersion", 1) >= SCHEMA_VERSION:
-        return bool(saved and saved.get("memoryRepairNeeded"))
-    script = col.get_config(SCRIPT_KEY, "") or ""
-    if BEGIN in script:
-        # version 1 separated its block with "\n\n" and trimmed the user's code
-        col.set_config(SCRIPT_KEY, strip_block(script, legacy=True))
+    if saved is None:
+        return False
+    version = saved.get("schemaVersion", 1)
+    if version >= SCHEMA_VERSION:
+        return bool(saved.get("memoryRepairNeeded"))
     cfg = dict(DEFAULT_CONFIG)
     cfg.update(saved)
+    if version < 2:
+        script = col.get_config(SCRIPT_KEY, "") or ""
+        if BEGIN in script:
+            # version 1 separated its block with "\n\n" and trimmed the user's code
+            col.set_config(SCRIPT_KEY, strip_block(script, legacy=True))
+        cfg["memoryRepairNeeded"] = True
+    if version < 3 and cfg.get("optimizerEpochs") == 5:
+        cfg["optimizerEpochs"] = 9  # the old default; fsrs-rs trains FSRS-7 for 9 epochs
     cfg["schemaVersion"] = SCHEMA_VERSION
-    cfg["memoryRepairNeeded"] = True
     col.set_config(CONFIG_KEY, cfg)
-    if cfg.get("enabled"):
+    if version < 2 and cfg.get("enabled"):
         install(col, cfg)
-    return True
+    return bool(cfg.get("memoryRepairNeeded"))
 
 
 def card_fsrs7_info(col, card, cfg=None):

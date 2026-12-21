@@ -157,7 +157,19 @@ class SyncOp:
         self.ok(self.op(col))
 
 
+class SyncQuery:
+    def __init__(self, parent, op, success):
+        self.op, self.ok = op, success
+
+    def failure(self, fn):
+        return self
+
+    def run_in_background(self, **k):
+        self.ok(self.op(col))
+
+
 addon.CollectionOp = SyncOp
+addon.QueryOp = SyncQuery
 tips = []
 addon.tooltip = lambda text, **k: tips.append(text)
 ops.install(col, dict(ops.DEFAULT_CONFIG))
@@ -194,4 +206,57 @@ assert ops.card_state(col.get_card(card.id)) != fresh and "history changed" in t
 tips.clear()
 addon.run_upkeep()
 assert not tips, "nothing left to do"
+assert not addon._upkeep["running"]
+
+# deck-list visits check at most once a minute
+addon._upkeep["last_quick"] = 0
+addon.on_state_change("deckBrowser", "review")
+first = addon._upkeep["last_quick"]
+addon.on_state_change("overview", "deckBrowser")
+assert first > 0 and addon._upkeep["last_quick"] == first, "throttled"
+
+# after optimizing: every state recomputed, the conflict-safe way
+card = col.get_card(card.id)
+card.custom_data = '{"s7":1,"f7":1,"d7":5,"t7":%d}' % (now_ms // 1000)
+col.update_card(card)
+mod_before = col.db.scalar("select mod from cards where id = ?", card.id)
+tips.clear()
+addon.recompute_all_states()
+assert ops.card_state(col.get_card(card.id))[0] != (1.0, 1.0, 5.0) and "recomputed" in tips[-1], tips
+assert col.db.scalar("select mod from cards where id = ?", card.id) == mod_before + 1
+
+# settings are validated fully
+good_cfg = ops.get_config(col)
+assert ops.validate(good_cfg) is None
+for bad in ({"retention": "high"}, {"retention": float("nan")}, {"maxInterval": 0}, {"maxInterval": "x"},
+            {"minLearningSecs": 86400}, {"fuzz": "yes"}, {"decks": {}}, {"decks": [{"deck": ""}]},
+            {"decks": [{"deck": "A", "retention": 2}]}, {"params": [0.1] * 33},
+            {"params": [float("inf")] + [0.1] * 33}, {"optimizerEpochs": 0}):
+    assert ops.validate(dict(good_cfg, **bad)) is not None, bad
+warned.clear()
+addon.SettingsDialog.exec = lambda self: True
+addon.SettingsDialog.value = lambda self: [1, 2, 3]
+addon.on_settings()
+assert warned and "Invalid settings" in warned[-1], warned
+
+# other code in the custom scheduling field that sets intervals: warned once per version of it
+ops.install(col, ops.get_config(col))
+warned.clear()
+col.set_config(ops.SCRIPT_KEY, col.get_config(ops.SCRIPT_KEY) + "var mine = 1;")
+addon.warn_other_scheduler()
+assert not warned, "harmless code: no warning"
+col.set_config(ops.SCRIPT_KEY, col.get_config(ops.SCRIPT_KEY) + "\nstates.good.normal.review.scheduledDays = 5;")
+addon.warn_other_scheduler()
+addon.warn_other_scheduler()
+assert len(warned) == 1 and "overrides FSRS-7" in warned[0], warned
+col.set_config(ops.SCRIPT_KEY, col.get_config(ops.SCRIPT_KEY) + "\nstates.easy.normal.review.scheduledDays = 9;")
+addon.warn_other_scheduler()
+assert len(warned) == 2, "changed code: warned again"
+# settings from version 2: the old default of 5 optimizer epochs becomes fsrs-rs's 9; a chosen value stays
+for before, after in ((5, 9), (3, 3)):
+    col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=2, optimizerEpochs=before,
+                                        memoryRepairNeeded=False))
+    assert ops.migrate(col) is False
+    saved = col.get_config(ops.CONFIG_KEY)
+    assert saved["optimizerEpochs"] == after and saved["schemaVersion"] == ops.SCHEMA_VERSION, saved
 print("UI OK")
