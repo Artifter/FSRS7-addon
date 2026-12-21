@@ -193,6 +193,11 @@ as without this add-on.
 - `python tests/test_math.py .`: ports vs fsrs-rs reference values, dual-number
   gradients vs finite differences, optimizer on synthetic data.
 - `python tests/test_history.py .`: review-log rules match Anki's.
+- `python tests/test_real_anki.py .` (needs `pip install aqt pyqt6
+  pyqt6-webengine`): starts the real Anki desktop app offscreen with a throwaway
+  profile and answers cards in Anki's own reviewer, whose web view runs the
+  scheduling script. States, intervals and learning delays are checked
+  against the Python FSRS-7.
 - `python tests/test_sync_conflict.py .`: a desktop and a phone syncing through
   Anki's own sync server. The add-on's automatic writes never override an
   answer the phone hadn't synced yet, in either sync order.
