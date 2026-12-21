@@ -106,7 +106,10 @@
   function reviewTemplate(n, mem) {
     var src = n.review || (n.relearning && n.relearning.review) || curReview || null;
     var rv = {
-      scheduledDays: 1,
+      // Anki's own interval for after (re)learning; replaced by FSRS-7's below
+      // whenever the card goes to review, and used by Anki only if the add-on
+      // is removed while the card is still relearning.
+      scheduledDays: src && src.scheduledDays ? src.scheduledDays : 1,
       elapsedDays: src ? src.elapsedDays || 0 : 0,
       easeFactor: src && src.easeFactor ? src.easeFactor : siblingEase(),
       lapses: src ? src.lapses || 0 : 0,
@@ -116,6 +119,8 @@
     return rv;
   }
 
+  var stepsByFsrs = C.fsrsLearningSteps !== false;
+  var inSteps = curKind === "new" || curKind === "learning" || curKind === "relearning";
   var names = ["again", "hard", "good", "easy"], days = {};
   for (var i = 0; i < 4; i++) {
     var nm = names[i], rating = i + 1;
@@ -129,7 +134,11 @@
     var mem = ankiMemory(n);
     var ivl = FSRS7.interval(w, next, dr);
 
-    if (C.fsrsLearningSteps !== false && (k === "learning" || k === "relearning" ||
+    // With FSRS-7 learning steps, FSRS-7 decides every answer on a new,
+    // learning or relearning card, and Again on a review card: a delay under a
+    // day keeps (or puts) the card in (re)learning, a day or more makes it a
+    // review card. Hard/Good/Easy on review cards always stay in review.
+    if (stepsByFsrs && (inSteps || k === "learning" || k === "relearning" ||
         (k === "review" && rating === 1))) {
       if (ivl >= 1) {
         // graduate (or stay in review after a lapse) with an FSRS-7 interval

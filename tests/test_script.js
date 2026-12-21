@@ -33,3 +33,15 @@ const cdf={again:{},hard:{},good:{},easy:{}};
 new Function('FSRS7_CONFIG','states','customData','ctx',core+glue)({enabled:true,params:P,retention:0.9,fuzz:false,decks:[]},fstates,cdf,{deckName:'F',seed:1});
 console.log('filtered    :',fstates.good.filtered.rescheduling.originalState.review.scheduledDays+'d', JSON.stringify(cdf.good).length+' bytes customData');
 console.log('Anki memory state untouched in every case: OK');
+// Anki proposes graduating a learning card on Good (last step), FSRS-7 wants < 1 day:
+// FSRS-7 must keep it in learning.
+{
+  const t0 = Math.floor(Date.now() / 1000);
+  const fresh = run({new:{position:1}},[lrn,lrn,rv(1),rv(4)],{}).customData.again; // state after Again
+  const r = run({learning:{remainingSteps:1,scheduledSecs:60,elapsedSecs:60,memoryState:MS}},
+                [lrn, lrn, rv(1), rv(4)], {...fresh, t7: t0 - 60});
+  keepsMem(r);
+  const g = r.states.good.normal;
+  if (!g.learning || g.learning.scheduledSecs < 600) throw new Error('Good was graduated: ' + JSON.stringify(g));
+  console.log('learning card, Good a minute after Again: stays in learning for', g.learning.scheduledSecs, 's: OK');
+}

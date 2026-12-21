@@ -77,10 +77,34 @@ Those rows only affect Anki's starting estimate for cards whose history is
 incomplete (imported or partly deleted). For such cards, Anki rescheduling with
 FSRS-6 still recomputes everything from the ratings and dates.
 
+## Learning and relearning steps
+Two modes, set with `fsrsLearningSteps` in the settings:
+
+**FSRS-7 steps (default, `true`).** The step lists in Deck Options are ignored.
+On every answer to a new, learning or relearning card, and on Again for a review
+card, FSRS-7 works out when recall drops to your desired retention:
+- under a day: the card stays in (or goes to) learning/relearning, due after
+  that delay (at least `minLearningSecs`, default 60 s). Anki adds its usual
+  small random jitter;
+- a day or more: the card becomes a review card with that interval (fuzzed).
+
+So the delays follow your answers and the time that actually passed. With the
+default parameters, Again on a new card comes back after about a minute, Good a
+minute later after about half an hour, then a few hours, then the card
+graduates. Good on a new card usually graduates straight away (about 4 days).
+A lapse on a well-known card may go straight back to review if FSRS-7 expects
+it to last a day or more. Hard/Good/Easy on review cards always stay in review.
+
+**Anki's steps (`false`).** Anki's learning and relearning steps from Deck
+Options apply unchanged. FSRS-7 sets the interval when a card graduates from
+learning or relearning, and every review interval.
+
+In both modes every answer, same-day ones included, updates the card's FSRS-7
+state with the exact time since the previous answer. Lapses, leeches and ease
+stay Anki's own, and filtered decks that don't reschedule keep Anki's preview
+behaviour.
+
 ## Notes
-- FSRS-7 learning steps: FSRS-7 sets learning and relearning delays from its
-  same-day model and decides when cards graduate (`"fsrsLearningSteps": false`
-  keeps Anki's steps).
 - The optimizer follows fsrs-rs's FSRS-7 training: recency-weighted log loss over
   all reviews (same-day included), L2 pull toward the defaults, Adam, fsrs-rs's
   parameter bounds, exact gradients. New parameters are kept only if they beat

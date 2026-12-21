@@ -161,6 +161,22 @@ def no_steps_deck(col):
     return did
 
 
+import time  # noqa: E402
+
+
+def age(col, cid, seconds):
+    """Pretend the card's last answer was `seconds` ago (the script times FSRS-7 from t7)."""
+    c = col.get_card(cid)
+    d = json.loads(c.custom_data)
+    d["t7"] -= seconds
+    c.custom_data = json.dumps(d, separators=(",", ":"))
+    col.update_card(c)
+
+
+def secs_until_due(c):
+    return c.due - time.time()
+
+
 def has_our_keys(col, cid):
     return any(k in json.loads(col.get_card(cid).custom_data or "{}") for k in ops.CD_KEYS)
 
@@ -180,10 +196,16 @@ ops.install(col, dict(ops.DEFAULT_CONFIG))
 script = col.get_config("cardStateCustomizer")
 check(script.startswith(ops.BEGIN) and script.endswith("\n" + USER_SCRIPT), "block in front of user code")
 
-for r in (CardAnswer.GOOD, CardAnswer.GOOD, CardAnswer.AGAIN, CardAnswer.GOOD, CardAnswer.HARD, CardAnswer.EASY):
+for gap, r in ((0, CardAnswer.GOOD), (3 * 86400, CardAnswer.GOOD), (10 * 86400, CardAnswer.AGAIN),
+               (6 * 3600, CardAnswer.GOOD), (2 * 86400, CardAnswer.HARD), (3 * 86400, CardAnswer.EASY)):
+    if gap:
+        age(col, a, gap)
     answer(col, a, r)
-for r in (CardAnswer.EASY, CardAnswer.AGAIN, CardAnswer.GOOD):
+for gap, r in ((0, CardAnswer.EASY), (20 * 86400, CardAnswer.AGAIN), (6 * 3600, CardAnswer.GOOD)):
+    if gap:
+        age(col, b, gap)
     answer(col, b, r)
+check(col.get_card(a).type == 2 and col.get_card(b).type == 2, "both cards back in review")
 answer(col, reset_me, CardAnswer.GOOD)
 check(json.loads(col.get_card(a).custom_data)["x"] == "é", "user's customData kept while reviewing")
 for cid in (a, b):
@@ -269,6 +291,55 @@ check(factors and all(f >= 1300 for f in factors), f"FSRS off: review log keeps 
 ops.remove_from_collection(col)
 check(col.get_config("cardStateCustomizer") == "" and col.get_card(cid).custom_data == "", "FSRS off: clean removal")
 print("FSRS off: SM-2 data intact, clean removal OK")
+
+# ------------------------------------------------------------------ learning / relearning steps
+col = new_col()
+col.set_config("fsrs", True)
+ops.install(col, dict(ops.DEFAULT_CONFIG))  # deck steps are Anki's default 1m 10m / relearn 10m
+cid = add_card(col, 1, "learn")
+c = answer(col, cid, CardAnswer.AGAIN)
+check(c.type == 1 and c.queue == 1 and secs_until_due(c) < 400, "FSRS-7 step: Again on new card -> about a minute")
+age(col, cid, 60)
+c = answer(col, cid, CardAnswer.GOOD)
+check(c.type == 1 and 1400 < secs_until_due(c) < 2400,
+      f"FSRS-7 step: Good a minute later stays in learning ~27 min ({secs_until_due(c):.0f}s), not graduated by Anki's last step")
+age(col, cid, 1620)
+c = answer(col, cid, CardAnswer.GOOD)
+check(c.type == 1 and secs_until_due(c) > 3600, "FSRS-7 step: next delay is hours")
+age(col, cid, 12 * 3600)
+c = answer(col, cid, CardAnswer.GOOD)
+check(c.type == 2 and c.ivl >= 1, "FSRS-7 graduates the card once its interval reaches a day")
+
+cid = add_card(col, 1, "lapse")
+answer(col, cid, CardAnswer.GOOD)
+for gap in (5, 15):
+    age(col, cid, gap * 86400)
+    answer(col, cid, CardAnswer.GOOD)
+age(col, cid, 40 * 86400)
+c = answer(col, cid, CardAnswer.AGAIN)
+check(c.type == 3 and c.queue in (1, 3) and c.lapses == 1, "lapse -> relearning with an FSRS-7 delay, lapse counted")
+age(col, cid, 6 * 3600)
+c = answer(col, cid, CardAnswer.GOOD)
+check(c.type == 2 and c.lapses == 1, "relearning graduates on an FSRS-7 interval")
+
+# Anki's own steps, FSRS-7 only for the graduating interval
+col = new_col()
+col.set_config("fsrs", True)
+ops.install(col, dict(ops.DEFAULT_CONFIG, fsrsLearningSteps=False))
+cid = add_card(col, 1, "anki steps")
+c = answer(col, cid, CardAnswer.GOOD)
+check(c.type == 1 and 500 < secs_until_due(c) < 1000, "Anki steps: Good on new card -> Anki's 10 min step")
+check(json.loads(c.custom_data)["s7"] == 3.9221, "the step answer still updates FSRS-7's state")
+age(col, cid, 600)
+c = answer(col, cid, CardAnswer.GOOD)
+check(c.type == 2 and c.ivl >= 1, "Anki steps: graduation interval comes from FSRS-7")
+for gap in (5, 15):
+    age(col, cid, gap * 86400)
+    answer(col, cid, CardAnswer.GOOD)
+age(col, cid, 40 * 86400)
+c = answer(col, cid, CardAnswer.AGAIN)
+check(c.type == 3 and 500 < secs_until_due(c) < 1000, "Anki steps: lapse -> Anki's 10 min relearning step")
+print("learning and relearning steps (FSRS-7 and Anki modes) OK")
 
 # ------------------------------------------------------------------ version 1 upgrade
 col = new_col()
