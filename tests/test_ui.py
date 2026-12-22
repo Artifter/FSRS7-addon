@@ -62,6 +62,8 @@ mw.addonManager = FakeAddonManager()
 mw.form = types.SimpleNamespace(menuTools=QMenu())
 mw.update_undo_actions = lambda: None
 mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: None)  # no account
+mw.progress = types.SimpleNamespace(want_cancel=lambda: False, update=lambda **k: None)
+mw.taskman = types.SimpleNamespace(run_on_main=lambda fn: fn())
 aqt.mw = mw
 
 spec = importlib.util.spec_from_file_location("fsrs7_sync", os.path.join(ADDON, "__init__.py"),
@@ -94,7 +96,7 @@ for hook, fn in [
 
 # dialogs build
 addon.RemoveDialog(None, "intro")
-addon.RebuildDialog(None)
+addon.RescheduleDialog(None)
 
 # install, then a card with state
 ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
@@ -167,7 +169,11 @@ class SyncOp:
         return self
 
     def run_in_background(self, **k):
-        self.ok(self.op(col))
+        try:
+            out = self.op(col)
+        except addon.optimizer.Cancelled as e:
+            return self.err(e)
+        self.ok(out)
 
 
 class SyncQuery:
@@ -259,7 +265,7 @@ good_cfg = ops.get_config(col)
 assert ops.validate(good_cfg) is None
 for bad in ({"retention": "high"}, {"retention": float("nan")}, {"maxInterval": 0}, {"maxInterval": "x"},
             {"maxInterval": 30.5}, {"minLearningSecs": 60.5}, {"optimizerEpochs": 2.5}, {"minLearningSecs": 86400}, {"fuzz": "yes"}, {"decks": {}}, {"decks": [{"deck": ""}]},
-            {"decks": [{"deck": "A", "retention": 2}]}, {"params": [0.1] * 33},
+            {"decks": [{"deck": "A", "retention": 2}]}, {"params": [0.1] * 33}, {"params": current[:25] + [0] + current[26:]}, {"params": current[:8] + [-3] + current[9:]},
             {"params": [float("inf")] + [0.1] * 33}, {"optimizerEpochs": 0}):
     assert ops.validate(dict(good_cfg, **bad)) is not None, bad
 
@@ -324,6 +330,15 @@ assert not ops.installed_in_collection(col)
 addon.on_resume()
 
 
+# undoing Pause brings back the setting and the script together
+script = col.get_config(ops.SCRIPT_KEY)
+addon.askUser = lambda *a, **k: True
+addon.on_pause()
+assert not ops.installed_in_collection(col) and col.undo_status().undo == "Pause FSRS-7"
+col.undo()
+assert ops.get_config(col)["enabled"] and col.get_config(ops.SCRIPT_KEY) == script
+
+
 # decks covered later get their states right away
 def review_card(deck, days=(40, 20)):
     n = col.new_note(col.models.by_name("Basic"))
@@ -359,6 +374,44 @@ before = ops.card_state(col.get_card(card2))
 save_in_settings(params=own)
 assert "recomputed" in tips[-1] and ops.card_state(col.get_card(card2)) != before, tips
 save_in_settings(params=list(ops.DEFAULT_CONFIG["params"]))
+
+# parameters changed while FSRS-7 is off: the kept states follow, no card gets a new one
+save_in_settings(enabled=False)
+wiped = col.get_card(in_exam)
+wiped.custom_data = ""
+col.update_card(wiped)
+before = ops.card_state(col.get_card(card2))
+save_in_settings(params=own)
+assert ops.card_state(col.get_card(card2)) != before and ops.card_state(col.get_card(in_exam)) is None
+# edited while off: noticed when it is switched on, and nothing else is written
+now = ops.card_state(col.get_card(card2))
+row = col.db.scalar("select max(id) from revlog where cid = ?", card2)
+col.db.execute("update revlog set ease = 1 where id = ?", row)
+mods = dict(col.db.all("select id, mod from cards where id not in (?, ?)", card2, in_exam))
+addon.on_resume()
+assert ops.card_state(col.get_card(card2)) != now and ops.card_state(col.get_card(in_exam)) is not None
+assert mods == dict(col.db.all("select id, mod from cards where id not in (?, ?)", card2, in_exam))
+col.db.execute("update revlog set ease = 3 where id = ?", row)
+save_in_settings(params=list(ops.DEFAULT_CONFIG["params"]))
+
+# Reschedule all cards: the dialog, the result, one undo step
+RealReschedule = addon.RescheduleDialog
+addon.RescheduleDialog = lambda parent: types.SimpleNamespace(
+    exec=lambda: True, keep_manual=types.SimpleNamespace(isChecked=lambda: False))
+results = []
+addon.showInfo = lambda text, **k: results.append(text)
+due = col.get_card(card2).due
+addon.run_reschedule()
+assert "cards rescheduled with FSRS-7" in results[-1] and "due today or overdue" in results[-1], results
+assert col.get_card(card2).due != due and col.undo_status().undo == "FSRS-7: reschedule all cards"
+col.undo()
+assert col.get_card(card2).due == due
+mw.progress.want_cancel = lambda: True
+tips.clear()
+addon.run_reschedule()
+assert col.get_card(card2).due == due and "No card was changed" in tips[-1], tips
+mw.progress.want_cancel = lambda: False
+addon.RescheduleDialog = RealReschedule
 
 # ------------------------------------------------------------------ undo
 many = [review_card(1) for _ in range(12)]
@@ -432,6 +485,18 @@ addon.on_question(col.get_card(many[6]))
 addon._answers["shown"] += 60  # the script didn't run for this one
 addon.on_answered(reviewer, col.get_card(many[6]), 3)
 assert "didn't schedule" in tips[-1] and "script error: TypeError" in status() and scripts, (tips, status())
+# shown again after an edit (the script doesn't run again): no false alarm
+addon.on_question(col.get_card(many[7]))
+addon._answers["shown"] -= 60
+answer_with_state(many[7])
+c = col.get_card(many[7])
+data = json.loads(c.custom_data)
+data["t7"] -= 50
+c.custom_data = json.dumps(data)
+addon.on_question(c)
+tips.clear()
+addon.on_answered(reviewer, c, 3)
+assert not tips and "FSRS-7 ✓" in status(), (tips, status())
 save_in_settings(onlyListedDecks=True)
 addon.on_question(col.get_card(many[6]))
 addon.on_answered(reviewer, col.get_card(many[6]), 3)
@@ -446,7 +511,7 @@ newer = col.get_config(ops.SCRIPT_KEY).replace(ops.VERSION_LINE + str(ops.SCRIPT
 col.set_config(ops.SCRIPT_KEY, newer)
 config = col.get_config(ops.CONFIG_KEY)
 for action in (addon.on_profile_open, lambda: save_in_settings(retention=0.7), addon.on_optimize, addon.on_resume,
-               lambda: addon.run_rebuild(ask=False)):
+               addon.run_rebuild, addon.run_reschedule):
     warned.clear()
     action()
     assert warned and "newer version" in warned[0], warned
@@ -460,8 +525,18 @@ addon.SettingsDialog = real_dialog
 
 # the first Rebuild also switches the scheduler on
 col.remove_config(ops.CONFIG_KEY)
-addon.run_rebuild(ask=False)
+addon.askUser = lambda *a, **k: True
+addon.run_rebuild()
 assert ops.installed_in_collection(col) and ops.get_config(col)["enabled"]
+
+# after the add-on's folder is deleted, nothing creates it again
+real_folder = mw.addonManager.addonsFolder
+mw.addonManager.addonsFolder = lambda module=None: os.path.join(FOLDER, "deleted")
+addon.remember_settings()
+addon.reset_upkeep()
+addon.run_upkeep(thorough=True)
+assert not os.path.exists(os.path.join(FOLDER, "deleted"))
+mw.addonManager.addonsFolder = real_folder
 
 # any change to the script needs a new version number (here: update the number, then the hash)
 script = open(os.path.join(ADDON, "fsrs7_core.js")).read() + open(os.path.join(ADDON, "fsrs7_glue.js")).read()
@@ -494,4 +569,8 @@ for before, after in ((200000, 1000000), (50000, 50000)):  # same for the review
     assert ops.migrate(col) is False and ops.get_config(col)["optimizerMaxReviews"] == after
 col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=4, maxInterval=30.5))  # was accepted before
 assert ops.migrate(col) is False and ops.get_config(col)["maxInterval"] == 30 and ops.validate(ops.get_config(col)) is None
+bad = current[:25] + [0] + current[26:]  # was accepted before, and no card got an interval
+col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=7, params=bad, decks=[{"deck": "Default", "params": bad}]))
+ops.migrate(col)
+assert ops.validate(ops.get_config(col)) is None and ops.get_config(col)["params"] == current[:25] + [0.2] + current[26:]
 print("UI OK")

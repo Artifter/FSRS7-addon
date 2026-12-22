@@ -9,8 +9,7 @@
 
 All of it syncs. The add-on never edits the review log, notes, deck options or
 Anki's memory state. Answers go through Anki's normal path; FSRS-7 only picks the
-interval. The optional reschedule in Rebuild uses Anki's **Set due date**, which is
-logged, and skips suspended, buried and filtered-deck cards.
+interval.
 
 If the add-on's folder was deleted without **Remove**, delete the text between
 `BEGIN FSRS7-SYNC` and `END FSRS7-SYNC` from the custom scheduling field and sync.
@@ -62,8 +61,17 @@ the card's earlier state back, so nothing is recomputed and your undo history st
 When two devices changed the same card, Anki keeps the copy with the newer
 modification time. These automatic writes therefore only move that time one second
 past its previous value, so an answer from a device that hasn't synced yet always
-wins. **Rebuild** and **Remove** save normally and can be undone, so sync your other
-devices before using them. Rebuild leaves overdue cards that stay due on their date.
+wins. **Reschedule all cards**, **Rebuild** and **Remove** save normally and can be
+undone, so sync your other devices before using them.
+
+## Reschedule all cards
+Every review card gets the interval FSRS-7 would have chosen at its last answer, and
+is due that many days after it, as with FSRS Helper or Anki's *Reschedule cards on
+change*. If that day has passed, the card is overdue by exactly that much. Intervals
+are spread out a little unless you switched that off. New, learning and suspended
+cards keep their dates. Only the interval and due date change; nothing is added to
+the review log, and it is one undo step. Dates set with *Set due date* are kept if you
+tick that option.
 
 ## Settings and sync
 Anki doesn't merge settings. The collection that was changed last replaces all
@@ -105,7 +113,7 @@ add-on offers to restore the values Anki computes from your review history.
 
 ## Tests
 Most need `pip install anki` and node;
-the last six also need `aqt pyqt6 pyqt6-webengine` and
+the last seven also need `aqt pyqt6 pyqt6-webengine` and
 `QT_QPA_PLATFORM=offscreen`.
 
 ```
@@ -118,6 +126,7 @@ python tests/test_sync_conflict.py .   # two devices and Anki's sync server
 python tests/replay_check.py . DATA    # replay review logs, check every decision
 python tests/test_sync_settings.py .   # settings on several devices and a phone
 python tests/test_ui.py .              # menus, dialogs, automatic upkeep
+python tests/test_random_use.py .      # random sequences of everything a user can do
 python tests/test_real_anki.py .       # the real Anki app and its reviewer
 python tests/test_real_sync.py .       # the real app and its sync at startup
 python tests/test_real_dialogs.py .    # messages after an operation in the real app

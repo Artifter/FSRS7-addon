@@ -21,7 +21,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from . import fsrs7, history, log_snapshot, settings_record
+from . import fsrs7, history, log_snapshot, optimizer, settings_record
 
 ADDON_DIR = os.path.dirname(__file__)
 CONFIG_KEY = "fsrs7SyncConfig"
@@ -29,13 +29,13 @@ SCRIPT_KEY = "cardStateCustomizer"
 BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
 END = "// ==== END FSRS7-SYNC ===="
 CD_KEYS = ("s7", "f7", "d7", "t7")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
 SCRIPT_VERSION = 1
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
-QUEUE_REVIEW = 2
+QUEUE_SUSPENDED = -1
 TYPE_REVIEW = 2
 
 # settings the scheduler script reads
@@ -83,16 +83,24 @@ def _whole(x):
     return _num(x) and x == int(x)
 
 
+def _params_problem(p):
+    """What is wrong with a list of FSRS-7 parameters, or None. Outside fsrs-rs's
+    bounds the formulas can fail, and every interval with them."""
+    if not (isinstance(p, list) and len(p) == 34 and all(_num(x) for x in p)):
+        return "params must be a list of exactly 34 numbers (FSRS-7)."
+    for i, (x, allowed) in enumerate(zip(p, optimizer.clip(list(p)))):
+        if abs(x - allowed) > 1e-3:
+            return f"parameter {i + 1} of 34 is {x:g}, which FSRS-7 doesn't allow (nearest: {allowed:g})."
+    return None
+
+
 def validate(cfg):
     """None if the settings are usable, else a message saying what is wrong."""
-    def ok_params(p):
-        return isinstance(p, list) and len(p) == 34 and all(_num(x) for x in p)
-
     def ok_retention(r):
         return _num(r) and 0.5 <= r <= 0.99
 
-    if not ok_params(cfg.get("params")):
-        return "params must be a list of exactly 34 numbers (FSRS-7)."
+    if _params_problem(cfg.get("params")):
+        return _params_problem(cfg.get("params"))
     if not ok_retention(cfg.get("retention")):
         return "retention must be a number between 0.5 and 0.99."
     if not (_whole(cfg.get("maxInterval")) and 1 <= cfg["maxInterval"] <= 36500):
@@ -111,8 +119,8 @@ def validate(cfg):
     for r in cfg["decks"]:
         if not isinstance(r, dict) or not isinstance(r.get("deck"), str) or not r["deck"]:
             return "each deck rule needs a 'deck' name."
-        if "params" in r and not ok_params(r["params"]):
-            return f"deck rule {r['deck']}: params must be 34 numbers."
+        if "params" in r and _params_problem(r["params"]):
+            return f"deck rule {r['deck']}: {_params_problem(r['params'])}"
         if "retention" in r and not ok_retention(r["retention"]):
             return f"deck rule {r['deck']}: retention must be between 0.5 and 0.99."
         if "maxInterval" in r and not (_whole(r["maxInterval"]) and 1 <= r["maxInterval"] <= 36500):
@@ -197,6 +205,7 @@ def save_settings(col, cfg, undoable=False, by_user=True, based_on=()):
 
 def pause(col, undoable=False):
     """Stop FSRS-7 scheduling but keep the per-card states."""
+    step = col.add_custom_undo_entry("Pause FSRS-7") if undoable else None
     script = col.get_config(SCRIPT_KEY, "") or ""
     if BEGIN in script:
         col.set_config(SCRIPT_KEY, strip_block(script), undoable=undoable)
@@ -204,6 +213,8 @@ def pause(col, undoable=False):
     if saved is not None and saved.get("enabled", True):
         col.set_config(CONFIG_KEY, dict(
             saved, enabled=False, revision=settings_record.changed(settings_record.lineage(saved))), undoable=undoable)
+    if step is not None:
+        col.merge_undo_entries(step)
 
 
 def restore_settings(col, cfg):
@@ -375,17 +386,44 @@ def fuzz_days(ivl, seed):
 
 # ---------------------------------------------------------------- rebuild
 
-def rebuild_states(col, cfg, reschedule):
-    """Replay every card's history with FSRS-7 into customData; optionally move
-    review cards' due dates with Anki's own Set due date. One undo step."""
+def _store_state(card, st, last_ms):
+    """Put an FSRS-7 state into the card's customData: "same", "changed" or "full"
+    (no room for it)."""
+    data = _load_cd(card)
+    data.update({
+        "s7": float(f"{st[0]:.5g}"), "f7": float(f"{st[1]:.5g}"),
+        "d7": float(f"{st[2]:.5g}"), "t7": last_ms // 1000,
+    })
+    encoded = _dump_cd(data)
+    if len(encoded.encode()) > 100:  # Anki's customData limit
+        return "full"
+    if encoded == card.custom_data:
+        return "same"
+    card.custom_data = encoded
+    return "changed"
+
+
+def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None):
+    """Replay every card's history with FSRS-7 into customData. One undo step.
+
+    `reschedule`: also give review cards FSRS-7's interval, counted from their last
+    answer, like Anki's "Reschedule cards on change" and FSRS Helper. A card whose
+    interval is over by then is overdue by exactly that much. Suspended cards keep
+    their dates. The review log isn't touched.
+    `keep_manual`: except cards whose date was set by hand after their last answer.
+    `progress(done, total)` may raise to cancel: nothing is written before the end."""
     hists = read_histories(col)
     deck_names = {d.id: d.name for d in col.decks.all_names_and_ids()}
-    today = col.sched.today
-    cutoff_ms = col.sched.day_cutoff * 1000
-    changed, skipped = [], 0
-    due_groups = {}
-    skipped_filtered = 0
-    for cid, h in hists.items():
+    today, cutoff_ms = col.sched.today, col.sched.day_cutoff * 1000
+    by_hand = set()
+    if reschedule and keep_manual:
+        by_hand = set(col.db.list(
+            "select cid from revlog group by cid having max(id) = max(case when type = 4 then id end)"))
+    out = SimpleNamespace(count=0, skipped=0, moved=0, kept=0, due_before=0, due_after=0)
+    changed = {}
+    for n, (cid, h) in enumerate(hists.items()):
+        if progress and n % 200 == 0:
+            progress(n, len(hists))
         try:
             card = col.get_card(cid)
         except Exception:
@@ -393,49 +431,41 @@ def rebuild_states(col, cfg, reschedule):
         deck = settings_for(cfg, deck_names.get(card.odid or card.did, ""))
         if not deck.covered:
             continue
-        w = deck.params
-        st = history.replay(fsrs7, w, h)
-        last = h["revs"][-1][0]
-        data = _load_cd(card)
-        data.update({
-            "s7": float(f"{st[0]:.5g}"), "f7": float(f"{st[1]:.5g}"),
-            "d7": float(f"{st[2]:.5g}"), "t7": last // 1000,
-        })
-        encoded = _dump_cd(data)
-        if len(encoded.encode()) > 100:  # Anki's customData limit
-            skipped += 1
+        st, last = history.replay(fsrs7, deck.params, h), h["revs"][-1][0]
+        stored = _store_state(card, st, last)
+        if stored == "changed":
+            changed[cid] = card
+            out.count += 1
+        out.skipped += stored == "full"
+        if not reschedule or card.type != TYPE_REVIEW or card.queue == QUEUE_SUSPENDED:
             continue
-        if encoded != card.custom_data:
-            card.custom_data = encoded
-            changed.append(card)
-        # Only plain review cards: Set due date would unsuspend/unbury cards and
-        # pull cards out of filtered decks.
-        if reschedule and card.type == TYPE_REVIEW and card.queue == QUEUE_REVIEW:
-            if card.odid:
-                skipped_filtered += 1
-                continue
-            ivl = min(fuzz_days(fsrs7.interval(w, st, deck.retention), cid), deck.max_interval)
-            days_ago = max(0, (cutoff_ms - last) // MS_PER_DAY)
-            target = today - days_ago + ivl
-            # a card that is due and stays due keeps its date: it says how overdue it is
-            if target != card.due and not (card.due <= today and target <= today):
-                due_groups.setdefault(max(0, target - today), []).append(cid)
+        field = "odue" if card.odid else "due"  # in a filtered deck: the date to return to
+        old = getattr(card, field)
+        out.due_before += old <= today
+        if cid in by_hand:
+            out.kept += 1
+        else:
+            ivl = fsrs7.interval(deck.params, st, deck.retention)
+            ivl = min(fuzz_days(ivl, cid) if cfg["fuzz"] else max(1, round(ivl)), deck.max_interval)
+            due = today - max(0, (cutoff_ms - last) // MS_PER_DAY) + ivl
+            if (old, card.ivl) != (due, ivl):
+                setattr(card, field, due or 1)  # 0 would mean "no date" in a filtered deck
+                card.ivl = ivl
+                changed[cid] = card
+                out.moved += 1
+        out.due_after += getattr(card, field) <= today
 
     # cards whose history no longer counts (e.g. reset to new) lose stale states
     for card in cards_with_states(col):
         if card.id not in hists and strip_card_keys(card):
-            changed.append(card)
+            changed[card.id] = card
+            out.count += 1
 
-    undo = col.add_custom_undo_entry("FSRS-7: rebuild memory states")
+    undo = col.add_custom_undo_entry("FSRS-7: reschedule all cards" if reschedule else "FSRS-7: rebuild memory states")
     if changed:
-        col.update_cards(changed)
-    for days, cids in sorted(due_groups.items()):
-        col.sched.set_due_date(cids, str(days))
-    changes = col.merge_undo_entries(undo)
-    return SimpleNamespace(
-        changes=changes, count=len(changed), skipped=skipped,
-        moved=sum(len(v) for v in due_groups.values()), skipped_filtered=skipped_filtered,
-    )
+        col.update_cards(list(changed.values()))
+    out.changes = col.merge_undo_entries(undo)
+    return out
 
 
 # ---------------------------------------------------------------- automatic upkeep
@@ -473,14 +503,15 @@ def _t7_from_row(data):
 
 
 def stale_state_cids(col):
-    """Cards whose stored FSRS-7 state is older than their last answer: answered
-    where the scheduling script didn't run (a client without custom
-    scheduling), or while FSRS-7 was paused or the deck wasn't covered."""
+    """Cards whose stored FSRS-7 state doesn't belong to their last answer: older,
+    if they were answered where the scheduling script didn't run (a client without
+    custom scheduling), or while FSRS-7 was paused or the deck wasn't covered;
+    newer, if that answer was deleted from the log."""
     last = dict(col.db.all(f"select cid, max(id) from revlog where {ANSWERED} group by cid"))
     out = []
     for cid, data in col.db.all("select id, data from cards where data like '%s7%'"):
         t7, answered = _t7_from_row(data), last.get(cid)
-        if t7 is not None and answered is not None and answered / 1000 > t7 + STALE_SLACK_SECS:
+        if t7 is not None and answered is not None and not -2 <= answered / 1000 - t7 <= STALE_SLACK_SECS:
             out.append(cid)
     return out
 
@@ -510,14 +541,22 @@ def missing_state_cids(col):
     return col.db.list("select id from cards where type != 0 and data not like '%s7%'")
 
 
-def all_state_cids(col):
-    """Every card that has, or should have, an FSRS-7 state."""
-    return col.db.list("select id from cards where type != 0 or data like '%s7%'")
+def all_state_cids(col, only_existing=False):
+    """Every card that has an FSRS-7 state or (unless `only_existing`) should have one."""
+    return col.db.list("select id from cards where data like '%s7%'" + ("" if only_existing else " or type != 0"))
 
 
-def restore_states(col, cfg, cids):
+def _nearly(found, st, last_ms):
+    """A stored state that says the same as `st`, apart from rounding and the
+    seconds between showing and answering a card."""
+    return (found is not None and -2 <= last_ms / 1000 - found[1] <= STALE_SLACK_SECS
+            and all(abs(a - b) <= 0.02 * b for a, b in zip(found[0], st)))
+
+
+def restore_states(col, cfg, cids, only_different=False):
     """Recompute the FSRS-7 state of `cids` from their review history (cards
-    with no usable history lose stale state). No undo entry: derived data."""
+    with no usable history lose stale state). No undo entry: derived data.
+    `only_different`: leave states alone that are right already."""
     hists = _histories_for(col, cids)
     deck_names = {d.id: d.name for d in col.decks.all_names_and_ids()}
     changed = []
@@ -534,15 +573,10 @@ def restore_states(col, cfg, cids):
         deck = settings_for(cfg, deck_names.get(card.odid or card.did, ""))
         if not deck.covered:
             continue
-        st = history.replay(fsrs7, deck.params, h)
-        data = _load_cd(card)
-        data.update({
-            "s7": float(f"{st[0]:.5g}"), "f7": float(f"{st[1]:.5g}"),
-            "d7": float(f"{st[2]:.5g}"), "t7": h["revs"][-1][0] // 1000,
-        })
-        encoded = _dump_cd(data)
-        if len(encoded.encode()) <= 100 and encoded != card.custom_data:
-            card.custom_data = encoded
+        st, last = history.replay(fsrs7, deck.params, h), h["revs"][-1][0]
+        if only_different and _nearly(card_state(card), st, last):
+            continue
+        if _store_state(card, st, last) == "changed":
             changed.append(card)
     return SimpleNamespace(changes=save_derived(col, changed), count=len(changed))
 
@@ -745,6 +779,10 @@ def migrate(col):
         for key in ("maxInterval", "minLearningSecs", "optimizerEpochs", "optimizerMaxReviews"):
             if _num(cfg.get(key)):
                 cfg[key] = max(1, int(cfg[key]))
+    if version < 8:  # parameters outside fsrs-rs's bounds were accepted
+        for holder in [cfg] + [r for r in cfg.get("decks", []) if "params" in r]:
+            if isinstance(holder["params"], list) and len(holder["params"]) == 34 and _params_problem(holder["params"]):
+                holder["params"] = optimizer.clip([x if _num(x) else 0.0 for x in holder["params"]])
     cfg["schemaVersion"] = SCHEMA_VERSION
     col.set_config(CONFIG_KEY, cfg)
     if version < 2 and cfg.get("enabled"):

@@ -17,6 +17,7 @@ own answer_card. The checks are about leaving no trace:
 """
 import collections
 import json
+import math
 import os
 import random
 import subprocess
@@ -38,7 +39,7 @@ from anki.scheduler_pb2 import SchedulingStates  # noqa: E402
 from google.protobuf.json_format import MessageToDict, ParseDict  # noqa: E402
 
 from fsrs7_sync import collection_ops as ops  # noqa: E402
-from fsrs7_sync import fsrs7  # noqa: E402
+from fsrs7_sync import fsrs7, history  # noqa: E402
 
 USER_SCRIPT = "  // my own scheduling tweak\nvar mine = 1;\n\n"
 RATINGS = ("again", "hard", "good", "easy")
@@ -233,20 +234,17 @@ check(has_our_keys(col, reset_me), "reset keeps stale customData (Anki behaviour
 states = run_script(col, reset_me)
 check(json.loads(states.good.custom_data)["s7"] == 3.9221, "reset card scheduled as new")
 
-# rebuild + reschedule: undoable, logged with Anki's Set due date
+# rebuild + reschedule: one undo step, review log untouched
 before_cards = {cid: card_row(col, cid) for cid in (a, b, untouched, reset_me)}
 before_log = revlog(col)
 out = ops.rebuild_states(col, ops.get_config(col), reschedule=True)
 check(not has_our_keys(col, reset_me), "rebuild drops stale state of a reset card")
-added = revlog(col)[len(before_log):]
-check(out.moved >= 1, "rebuild moved at least one card")
-check(len(added) == out.moved and all(r[3] == 0 and r[8] == 4 and r[6] != 0 for r in added),
-      "reschedule logged as Anki manual entries (not resets)")
-check(col.undo_status().undo == "FSRS-7: rebuild memory states", "rebuild is one undo step")
+check(out.moved >= 1, "rescheduled at least one card")
+check(revlog(col) == before_log, "rescheduling leaves the review log alone")
+check(col.undo_status().undo == "FSRS-7: reschedule all cards", "one undo step")
 col.undo()
 check({cid: card_row(col, cid) for cid in before_cards} == before_cards, "undo restores cards")
-check(revlog(col) == before_log, "undo restores review log")
-ops.rebuild_states(col, ops.get_config(col), reschedule=False)
+ops.rebuild_states(col, ops.get_config(col))
 
 # ------------------------------------------------------------------ removal
 log_before, notes_before = revlog(col), notes(col)
@@ -436,23 +434,90 @@ for fsrs in (True, False):
           and abs(after["f7"] - want[1]) < 2e-3 * want[1], f"times the minutes since the lapse (FSRS {fsrs}): {after} {want}")
 print("relearning cards without a state OK")
 
-# ------------------------------------------------------------------ rebuild keeps a backlog
+# ------------------------------------------------------------------ reschedule all cards
+for fsrs in (True, False):
+    col = new_col()
+    col.set_config("fsrs", fsrs)
+    exam, other = col.decks.id("Exam"), col.decks.id("Other")
+    ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fuzz=False, onlyListedDecks=True, decks=[
+        {"deck": "Default"}, {"deck": "Exam", "maxInterval": 7}]))
+    rng = random.Random(7)
+    cids = [review_card(col, rng.choice([1, 1, exam, other]), sorted(
+        ((rng.uniform(0.1, 400), rng.choice([1, 2, 3, 3, 4])) for _ in range(rng.randint(1, 6))), reverse=True),
+        ivl=rng.randint(1, 300), due=col.sched.today + rng.randint(-200, 200)) for _ in range(60)]
+    fresh = add_card(col, 1, "new")
+    learning = add_card(col, 1, "learning")
+    answer(col, learning, CardAnswer.AGAIN)
+    suspended, buried, by_hand, away = cids[:4]
+    for cid in cids[:4]:
+        c = col.get_card(cid)
+        c.did = 1
+        col.update_card(c)
+    col.sched.suspend_cards([suspended])
+    col.sched.bury_cards([buried])
+    col.sched.set_due_date([by_hand], "77")
+    f = col.sched.get_or_create_filtered_deck(0)
+    f.config.search_terms[0].search = f"cid:{away}"
+    col.sched.add_or_update_filtered_deck(f)
+    check(col.get_card(away).odid == 1, "card in a filtered deck")
+    before, log_before = {c: card_row(col, c) for c in cids + [fresh, learning]}, revlog(col)
+    out = ops.rebuild_states(col, ops.get_config(col), True, keep_manual=True)
+    check(out.kept == 1 and card_row(col, by_hand)[8] == before[by_hand][8], "a date set by hand is kept if asked")
+    out2 = ops.rebuild_states(col, ops.get_config(col), True)
+    check(out2.moved == 1 and out2.kept == 0, "and moved otherwise, the others stay where they are")
+    check(revlog(col) == log_before, "no log entries")
+    counts = [0, 0]
+    for cid in cids:
+        c, row = col.get_card(cid), before[cid]
+        due = c.odue if c.odid else c.due
+        if cid == suspended or (c.odid or c.did) == other:
+            check((due, c.ivl) == (row[8], row[9]), "suspended cards and other decks keep their dates")
+            continue
+        last = col.db.scalar("select max(id) from revlog where cid = ? and ease > 0", cid) / 1000
+        last_day = math.ceil((last - col.sched.day_cutoff) / 86400) + col.sched.today  # FSRS Helper's formula
+        want = fsrs7.interval(ops.DEFAULT_CONFIG["params"], ops.card_state(c)[0], 0.9)
+        want = max(1, min(round(want), 7 if c.did == exam else 36500))
+        check(c.ivl == want and due == last_day + want, f"interval from the last answer: {c.ivl} {want} {due} {last_day}")
+        check((c.type, c.queue, c.odid, c.reps, c.lapses, c.factor) == (
+            row[6], row[7], row[15], row[11], row[12], row[10]), "nothing else changes")
+        counts[0] += (row[14] if row[15] else row[8]) <= col.sched.today
+        counts[1] += due <= col.sched.today
+    check(card_row(col, fresh) == before[fresh], "new cards untouched")
+    check(col.get_card(learning).due == before[learning][8] and col.get_card(learning).queue == 1, "learning cards keep their time")
+    overdue = [c for c in cids[4:] if col.get_card(c).due < col.sched.today - 5]
+    check(len(overdue) > 3, "cards FSRS-7 finds overdue are overdue by that much, not due today")
+    col.undo()
+    col.undo()
+    check({c: card_row(col, c) for c in before} == before, "both undone")
+    out = ops.rebuild_states(col, ops.get_config(col), True)
+    check([out.due_before, out.due_after] == counts, f"due counts reported: {out} {counts}")
+    check(out.moved > 40, "most cards moved")
+    states = col._backend.get_scheduling_states(overdue[0]).current.normal.review
+    want = int((col.sched.day_cutoff - col.db.scalar("select max(id) from revlog where cid = ?", overdue[0]) / 1000) // 86400)
+    check(states.elapsed_days == want, f"Anki counts the days since the last answer: {states.elapsed_days} {want}")
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))  # with "spread out due dates"
+same = [review_card(col, answers=((60, 3), (10, 3)), ivl=5) for _ in range(12)]
+ops.rebuild_states(col, ops.get_config(col), True)
+check(len({col.get_card(c).due for c in same}) > 3, "equal cards are spread out")
+check(ops.rebuild_states(col, ops.get_config(col), True).moved == 0, "a second time moves nothing")
+print("reschedule all cards OK")
+
+# ------------------------------------------------------------------ states and the review log
 col = new_col()
 col.set_config("fsrs", True)
 ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
-overdue = [review_card(col, answers=((900 + i, 3), (800 + i, 3)), ivl=5 + i) for i in range(3)]  # due long ago
-early = review_card(col, answers=((60, 3), (30, 3)), ivl=5)  # overdue for Anki, not yet due for FSRS-7
-later = review_card(col, answers=((900, 1), (899, 1), (898, 1)), ivl=2000)  # far too late for FSRS-7
-dues = [col.get_card(c).due for c in overdue]
-rows = col.db.scalar("select count() from revlog")
-out = ops.rebuild_states(col, ops.get_config(col), True)
-today = col.sched.today
-check([col.get_card(c).due for c in overdue] == dues, "overdue cards keep their dates")
-check(col.get_card(early).due > today and col.get_card(later).due == today and out.moved == 2, "others move")
-check(col.db.scalar("select count() from revlog") == rows + 2, "log entries only for moved cards")
-again = ops.rebuild_states(col, ops.get_config(col), True)
-check(again.moved == 0 and col.db.scalar("select count() from revlog") == rows + 2, "a second rebuild moves nothing")
-print("rebuild leaves a backlog alone OK")
+cid = review_card(col, answers=((50, 3), (20, 3), (5, 3)))
+ops.restore_states(col, ops.get_config(col), [cid])
+check(cid not in ops.stale_state_cids(col), "in step")
+col.db.execute("delete from revlog where id = (select max(id) from revlog)")
+check(ops.stale_state_cids(col) == [cid], "a state newer than the last answer in the log is noticed")
+easy, hard = [review_card(col, answers=((50, 3), (20, 3)), rows=((1, factor), (1, factor))) for factor in (150, 1050)]
+hists = ops._histories_for(col, [easy, hard])
+for c, low, high in ((easy, 1, 2), (hard, 9, 10)):
+    d = history.replay(fsrs7, ops.DEFAULT_CONFIG["params"], hists[c])[2]
+    check(not hists[c]["complete"] and low < d < high and abs(d - col.compute_memory_state(c).difficulty) < 0.3,
+          f"an incomplete history starts from the difficulty in the log: {d}")
+print("states and the review log OK")
 
 # ------------------------------------------------------------------ renamed decks, per-deck limits
 col = new_col()

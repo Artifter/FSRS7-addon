@@ -60,11 +60,18 @@ def _select(entries, ignore_before=0):
     return (graded, complete) if graded else None
 
 
+def _logged_difficulty(factor):
+    """The difficulty an answer left in the log. With FSRS on, Anki writes it into
+    the ease column (100 to 1100); without, that column holds the ease."""
+    return min(max((factor / 1000 - 0.1) * 9 + 1, 1.0), 10.0) if 0 < factor <= 1100 else 5.0
+
+
 def card_histories(rows, ignore_before=None):
     """rows: (cid, id_ms, ease, type, ivl, lastIvl, factor) ordered by cid, id.
     ignore_before: {cid: ms} for cards in presets with "Ignore cards reviewed before".
 
-    Returns {cid: {"revs": [(id_ms, rating)], "complete": bool, "start_ivl": days}}.
+    Returns {cid: {"revs": [(id_ms, rating)], "complete": bool, "start_ivl": days,
+    "start_d": difficulty}}.
     For an incomplete history the first review is turned into a starting state
     with 90% stability equal to the interval it set (like Anki's SM-2 conversion).
     Only complete histories are used for training.
@@ -83,19 +90,20 @@ def card_histories(rows, ignore_before=None):
             "revs": [(e[0], e[1]) for e in graded],
             "complete": complete,
             "start_ivl": max(graded[0][3], 1) if not complete else None,
+            "start_d": _logged_difficulty(graded[0][4]) if not complete else None,
         }
     return out
 
 
-_starts = {}  # (parameters, interval) -> starting state; many cards share an interval
+_starts = {}  # (parameters, interval, difficulty) -> starting state; many cards share one
 
 
-def _start_state(fsrs7, w, ivl):
-    key = (tuple(w), ivl)
+def _start_state(fsrs7, w, ivl, d):
+    key = (tuple(w), ivl, d)
     if key not in _starts:
         if len(_starts) > 20000:
             _starts.clear()
-        _starts[key] = fsrs7.from_s90(w, ivl, 5.0)
+        _starts[key] = fsrs7.from_s90(w, ivl, d)
     return _starts[key]
 
 
@@ -105,7 +113,7 @@ def replay(fsrs7, w, hist):
     if hist["complete"]:
         st = fsrs7.init_state(w, revs[0][1])
     else:
-        st = _start_state(fsrs7, w, hist["start_ivl"])
+        st = _start_state(fsrs7, w, hist["start_ivl"], hist["start_d"])
     last = revs[0][0]
     for rid, ease in revs[1:]:
         st = fsrs7.step(w, st, (rid - last) / MS_PER_DAY, ease)

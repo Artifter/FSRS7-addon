@@ -1,7 +1,7 @@
 # FSRS-7 Sync
 
 An Anki add-on that schedules your reviews with **FSRS-7**. It works in normal
-Anki (23.10 or newer), and your choice syncs: AnkiDroid, AnkiMobile and other
+Anki (26.11 or newer), and your choice syncs: AnkiDroid, AnkiMobile and other
 desktops use FSRS-7 too, without installing anything.
 
 ## Why FSRS-7
@@ -31,8 +31,8 @@ It is also more accurate. Prediction error (log loss, lower is better) for about
 1. Run `./build.sh` and open `fsrs7_sync.ankiaddon` to install it.
 2. In **Tools › FSRS-7 Sync**, choose **Optimize parameters…** to fit FSRS-7 to
    your reviews. This takes seconds.
-3. Sync all your devices, then choose **Rebuild memory states from history…** and
-   tick the due-date box to move existing cards to FSRS-7 dates.
+3. Sync all your devices, then choose **Reschedule all cards…** to move your existing
+   cards to FSRS-7 dates.
 4. Sync again.
 
 Set your **desired retention** and **maximum interval** in the add-on's

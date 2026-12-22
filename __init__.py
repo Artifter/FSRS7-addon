@@ -84,20 +84,28 @@ def _all_params(cfg):
     return [cfg["params"], {r["deck"]: r["params"] for r in cfg["decks"] if "params" in r}]
 
 
+def _coverage(cfg):
+    return [cfg["onlyListedDecks"], sorted(r["deck"] for r in cfg["decks"])]
+
+
 def apply_settings(cfg):
     before = get_config()
     ops.save_settings(mw.col, cfg)
     remember_settings()
+    new_params = _all_params(before) != _all_params(cfg)
     if not cfg["enabled"]:
+        if new_params:
+            recompute_all_states()  # the states kept for later must fit the new parameters
         tooltip("FSRS-7 is off. Sync to turn it off on your other devices." if before["enabled"]
                 else "FSRS-7 settings saved.")
         return
     warn_other_scheduler()
     tooltip("FSRS-7 settings saved. Sync to send them to your other devices.")
-    if before["enabled"] and _all_params(before) != _all_params(cfg):
+    if new_params:
         recompute_all_states()
-    else:
-        run_upkeep(thorough=True)  # newly covered decks, answers given while it was off
+    elif not before["enabled"] or _coverage(before) != _coverage(cfg):
+        # whatever happened while it was off or didn't cover a deck
+        recompute_all_states(only_different=True, quiet=True)
 
 
 # ---------------------------------------------------------------- optimizer
@@ -186,58 +194,97 @@ def on_optimize():
 
 # ---------------------------------------------------------------- rebuild
 
-class RebuildDialog(QDialog):
+SYNC_FIRST = ("Sync your other devices before you start: Anki keeps the newer copy of a card changed on\n"
+              "two devices, so answers given elsewhere and not yet synced would be overridden.")
+
+
+class RescheduleDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Rebuild FSRS-7 memory states")
+        self.setWindowTitle("Reschedule all cards with FSRS-7")
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
-            "Recompute every reviewed card's FSRS-7 state from its review history.\n"
-            "Only the add-on's own customData keys are written. Edit › Undo reverts it.\n\n"
-            "Sync your other devices before you start: Anki keeps the newer copy of a card changed on\n"
-            "two devices, so answers given elsewhere and not yet synced would be overridden.\n"))
-        self.resched = QCheckBox(
-            "Also move review cards to their FSRS-7 due dates (uses Anki's Set due date,\n"
-            "logged in the review history; suspended, buried and filtered-deck cards are left alone)")
-        lay.addWidget(self.resched)
+            "Gives every review card the interval FSRS-7 would have chosen at its last answer.\n"
+            "Cards can become due earlier or later than now. Edit › Undo reverts it.\n\n"
+            "New, learning and suspended cards keep their dates, and so do decks FSRS-7 isn't used for.\n\n"
+            + SYNC_FIRST + "\n"))
+        self.keep_manual = QCheckBox("Keep dates I set by hand (Set due date)")
+        lay.addWidget(self.keep_manual)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Reschedule")
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
 
-def run_rebuild(ask=True, reschedule=False):
+def run_reschedule():
     if blocked_by_newer_version():
         return
-    if ask:
-        d = RebuildDialog(mw)
-        if not d.exec():
-            return
-        reschedule = d.resched.isChecked()
+    d = RescheduleDialog(mw)
+    if d.exec():
+        rebuild(reschedule=True, keep_manual=d.keep_manual.isChecked())
+
+
+def run_rebuild():
+    if not blocked_by_newer_version() and askUser(
+            "Recompute every reviewed card's FSRS-7 state from its review history?\n\nDue dates don't "
+            "change. Edit › Undo reverts it.\n\n" + SYNC_FIRST.replace("\n", " ")):
+        rebuild()
+
+
+def rebuild(reschedule=False, keep_manual=False):
     cfg = get_config()
     if cfg["enabled"] and not ops.installed_in_collection(mw.col):
         ops.save_settings(mw.col, cfg)  # first use: switch the scheduler on as well
         remember_settings()
 
     def done(out):
-        msg = f"FSRS-7 states rebuilt for {out.count} cards."
-        if out.moved:
-            msg += f" {out.moved} review cards rescheduled."
-        if out.skipped_filtered:
-            msg += f" {out.skipped_filtered} cards in filtered decks were not rescheduled."
+        if reschedule:
+            msg = (f"{out.moved} cards rescheduled with FSRS-7.\n\n"
+                   f"Review cards due today or overdue: {out.due_after} (before: {out.due_before}).")
+            if out.kept:
+                msg += f"\n{out.kept} cards kept the date you set by hand."
+        else:
+            msg = f"FSRS-7 states rebuilt for {out.count} cards."
         if out.skipped:
-            msg += f" {out.skipped} skipped (their customData was too large)."
-        showInfo(msg + "\nSync to send the changes to your other devices.")
+            msg += f"\n{out.skipped} cards have no room for their FSRS-7 state (customData of another add-on)."
+        showInfo(msg + "\n\nSync to send the changes to your other devices.")
 
-    CollectionOp(mw, lambda col: ops.rebuild_states(col, cfg, reschedule)).success(done).run_in_background()
+    shown = time.time()
+
+    def progress(cards, total):
+        nonlocal shown
+        if mw.progress.want_cancel():
+            raise optimizer.Cancelled()
+        if time.time() - shown > 0.25:
+            shown = time.time()
+            label = f"{'Rescheduling' if reschedule else 'Rebuilding'} with FSRS-7… {cards:,} of {total:,} cards"
+            mw.taskman.run_on_main(lambda: mw.progress.update(label=label, value=cards, max=total))
+
+    def failed(err):
+        if isinstance(err, optimizer.Cancelled):
+            tooltip("Cancelled. No card was changed.")
+        else:
+            showWarning(f"No card was changed: {err}")
+
+    CollectionOp(mw, lambda col: ops.rebuild_states(col, cfg, reschedule, keep_manual, progress)).success(
+        done).failure(failed).run_in_background()
 
 
-def recompute_all_states():
+def recompute_all_states(only_different=False, quiet=False):
     """Recompute every FSRS-7 state from the review log, the conflict-safe way
     (see ops.save_derived). Due dates are not moved."""
     cfg = get_config()
-    CollectionOp(mw, lambda col: ops.restore_states(col, cfg, ops.all_state_cids(col))).success(
-        lambda out: tooltip(f"FSRS-7 states recomputed for {out.count} cards.")).run_in_background()
+
+    def op(col):
+        cids = ops.all_state_cids(col, only_existing=not cfg["enabled"])
+        return ops.restore_states(col, cfg, cids, only_different)
+
+    def done(out):
+        if out.count or not quiet:
+            tooltip(f"FSRS-7 states recomputed for {out.count} cards.")
+
+    CollectionOp(mw, op).success(done).run_in_background()
 
 
 # ---------------------------------------------------------------- pause / remove
@@ -355,7 +402,7 @@ def show_card_info(card, parent=None):
     info = ops.card_fsrs7_info(mw.col, card)
     if info is None:
         showInfo("This card has no FSRS-7 state yet (it gets one on its next answer, "
-                 "or run Tools › FSRS-7 Sync › Rebuild).", parent=parent)
+                 "or run Tools › FSRS-7 Sync › Rebuild memory states).", parent=parent)
         return
     showInfo(
         "<b>FSRS-7</b><br>"
@@ -438,6 +485,11 @@ def _user_file(kind, ending):
     return os.path.join(mw.addonManager.addonsFolder(addon_id()), "user_files", f"{kind}_{name}.{ending}")
 
 
+def _installed():
+    """False once the add-on's folder was deleted: don't leave a new one behind."""
+    return os.path.isdir(mw.addonManager.addonsFolder(addon_id()))
+
+
 def _snapshot_path():
     return _user_file("history", "bin")  # what the review log looked like last time
 
@@ -463,13 +515,15 @@ def run_upkeep(thorough=False):
     cfg = get_config()
     if not cfg.get("enabled") or not ops.installed_in_collection(col) or ops.newer_elsewhere(col):
         return
-    decks = [cfg["onlyListedDecks"], sorted(r["deck"] for r in cfg["decks"])]
+    decks = _coverage(cfg)
     if decks != _upkeep["decks"]:  # other decks are covered now, maybe changed on another computer
         _upkeep.update(decks=decks, skip=set())
         thorough = True
     path, skip, last = _snapshot_path(), set(_upkeep["skip"]), _upkeep["snapshot"]
 
     def remember(new, old):
+        if not _installed():
+            return new
         if old is None or (new.upto, new.total, new.ignore) != (old.upto, old.total, old.ignore):
             try:
                 new.save(path)
@@ -551,16 +605,18 @@ def on_operation(changes, handler):
 
 # ---------------------------------------------------------------- did FSRS-7 schedule it?
 
-_answers = {"shown": 0, "off": "", "failed": 0, "status": "No card answered yet"}
+_answers = {"card": None, "shown": 0, "off": "", "failed": 0, "status": "No card answered yet"}
 
 
 def on_question(card):
-    _answers["shown"] = time.time()
+    if card.id != _answers["card"]:  # Anki also shows it again after an edit; the script ran only once
+        _answers.update(card=card.id, shown=time.time())
     _answers["off"] = ops.why_not_fsrs7(mw.col, card)
 
 
 def on_answered(reviewer, card, ease):
     """Say so when FSRS-7 should have scheduled an answer but didn't."""
+    _answers["card"] = None
     if _answers["off"]:
         _answers["status"] = f"Last answer: Anki ({_answers['off']})"
         return
@@ -645,7 +701,7 @@ def _record_path():
 def remember_settings():
     """Keep this computer's copy in step after a change made here."""
     cfg = mw.col.get_config(ops.CONFIG_KEY, None)
-    if cfg:
+    if cfg and _installed():
         try:
             settings_record.save(_record_path(), cfg)
         except OSError as e:
@@ -790,12 +846,13 @@ def setup_menu():
     for label, fn in [
         ("Settings…", on_settings),
         ("Optimize parameters…", on_optimize),
-        ("Rebuild memory states from history…", run_rebuild),
+        ("Reschedule all cards…", run_reschedule),
         (None, None),
         ("Resume FSRS-7 scheduling", on_resume),
         ("Pause FSRS-7 scheduling", on_pause),
         ("Remove FSRS-7 from collection…", on_remove),
         (None, None),
+        ("Rebuild memory states from history…", run_rebuild),
         ("Restore Anki memory states (after version 1)…", on_repair),
     ]:
         if label is None:

@@ -54,6 +54,7 @@ STEPS = [
     ("optimize, error", lambda: optimize(True, ValueError("too few reviews"))),
     ("optimize, cancelled", lambda: optimize(True, real.Cancelled())),
     ("rebuild", addon.run_rebuild),
+    ("reschedule", addon.run_reschedule),
     ("restore memory states", addon.on_repair),
     ("remove", addon.on_remove),
 ]
