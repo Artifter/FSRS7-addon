@@ -13,6 +13,7 @@ Anki writes. The optional reschedule in the rebuild uses Anki's own
 `remove_from_collection` takes out 1 and 3 and switches 2 off.
 """
 import calendar
+import hashlib
 import json
 import math
 import os
@@ -385,10 +386,32 @@ def _ignore_before(col, where=""):
 
 
 def read_histories(col):
+    """The histories of all cards. Anki keeps the log entries of deleted cards; they
+    don't count."""
     rows = col.db.all(
-        "select cid, id, ease, type, ivl, lastIvl, factor from revlog order by cid, id"
+        "select cid, id, ease, type, ivl, lastIvl, factor from revlog "
+        "where cid in (select id from cards) order by cid, id"
     )
     return history.card_histories(rows, _ignore_before(col))
+
+
+def training_histories(col, cfg, deck=None):
+    """The histories to fit parameters to: of the cards that will use them. `deck`:
+    the deck of a rule that gets its own parameters, or None for the shared ones.
+    Suspended cards are left out, as in Anki's own optimizer."""
+    wanted = set()
+    for d in col.decks.all_names_and_ids():
+        rule = deck_rule(cfg, d.name)
+        if deck is not None:
+            use = rule is not None and rule["deck"] == deck
+        else:
+            use = settings_for(cfg, d.name).covered and "params" not in (rule or {})
+        if use:
+            wanted.add(d.id)
+    cards = {cid for cid, did in col.db.all(
+        "select id, (case when odid then odid else did end) from cards where queue != ?", QUEUE_SUSPENDED)
+        if did in wanted}
+    return {cid: h for cid, h in read_histories(col).items() if cid in cards}
 
 
 def fuzz_range(ivl):
@@ -445,10 +468,7 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None)
     for n, (cid, h) in enumerate(hists.items()):
         if progress and n % 200 == 0:
             progress(n, len(hists))
-        try:
-            card = col.get_card(cid)
-        except Exception:
-            continue  # deleted card, orphaned review log rows
+        card = col.get_card(cid)
         deck = settings_for(cfg, deck_names.get(card.odid or card.did, ""))
         if not deck.covered:
             continue
@@ -618,25 +638,25 @@ def missing_state_cids(col):
     return col.db.list("select id from cards where type != 0 and data not like '%s7%'")
 
 
-def all_state_cids(col, only_existing=False):
-    """Every card that has an FSRS-7 state or (unless `only_existing`) should have one."""
-    return col.db.list("select id from cards where data like '%s7%'" + ("" if only_existing else " or type != 0"))
+def all_state_cids(col):
+    """Every card that has, or should have, an FSRS-7 state."""
+    return col.db.list("select id from cards where type != 0 or data like '%s7%'")
 
 
 def _nearly(found, st, last_ms):
     """A stored state that says the same as `st`, apart from rounding and the
     seconds between showing and answering a card."""
     return (found is not None and -2 <= last_ms / 1000 - found[1] <= STALE_SLACK_SECS
-            and all(abs(a - b) <= 0.02 * b for a, b in zip(found[0], st)))
+            and all(abs(a - b) <= 0.03 * b for a, b in zip(found[0][:2], st))
+            and abs(found[0][2] - st[2]) <= 0.1)
 
 
-def restore_states(col, cfg, cids, only_different=False):
-    """Recompute the FSRS-7 state of `cids` from their review history (cards
-    with no usable history lose stale state). No undo entry: derived data.
-    `only_different`: leave states alone that are right already."""
+def cards_with_wrong_state(col, cfg, cids):
+    """Those of `cids` whose FSRS-7 state isn't what their review history says, with
+    the right one filled in but not saved. No usable history: no state."""
     hists = _histories_for(col, cids)
     deck_names = {d.id: d.name for d in col.decks.all_names_and_ids()}
-    changed = []
+    out = []
     for cid in cids:
         h = hists.get(cid)
         try:
@@ -645,46 +665,73 @@ def restore_states(col, cfg, cids, only_different=False):
             continue
         if h is None:
             if strip_card_keys(card):
-                changed.append(card)
+                out.append(card)
             continue
         deck = settings_for(cfg, deck_names.get(card.odid or card.did, ""))
         if not deck.covered:
             continue
         st, last = history.replay(fsrs7, deck.params, h), h["revs"][-1][0]
-        if only_different and _nearly(card_state(card), st, last):
-            continue
-        if _store_state(card, st, last) == "changed":
-            changed.append(card)
+        if not _nearly(card_state(card), st, last) and _store_state(card, st, last) == "changed":
+            out.append(card)
+    return out
+
+
+def restore_states(col, cfg, cids):
+    """Save the right FSRS-7 state for those of `cids` that have a wrong one. No undo
+    entry: derived data."""
+    changed = cards_with_wrong_state(col, cfg, cids)
     return SimpleNamespace(changes=save_derived(col, changed), count=len(changed))
 
 
-def cards_to_repair(col, snapshot, thorough=False, skip=()):
-    """(cards whose FSRS-7 state must be recomputed, of those the ones whose
-    history was edited, new snapshot of the review log).
+def params_in_use(col, cfg):
+    """{card id: id of the parameters for it} for reviewed cards, "" where FSRS-7
+    isn't used."""
+    kinds = {}
+    for d in col.decks.all_names_and_ids():
+        deck = settings_for(cfg, d.name)
+        kinds[d.id] = hashlib.sha1(json.dumps(deck.params).encode()).hexdigest()[:10] if deck.covered else ""
+    return {cid: kinds.get(did, "") for cid, did in col.db.all(
+        "select id, (case when odid then odid else did end) from cards where type != 0")}
 
-    `snapshot`: log_snapshot.Snapshot from last time, or None the first time.
-    `thorough`: also look for cards answered where the script didn't run.
+
+def cards_to_repair(col, snapshot, thorough=False, skip=()):
+    """(cards whose FSRS-7 state must be compared with their history, new snapshot).
+
+    `snapshot`: log_snapshot.Snapshot from last time, or None the first time (then
+    every card is compared).
+    `thorough`: also cards that were answered or came in by sync since then. Usually
+    their states are right, but not if they were answered where the script didn't
+    run, on two devices before a sync, or with parameters that have changed since.
     `skip`: cards that couldn't get a state before."""
-    ignore = ignore_dates(col)
-    edited = set()
-    if snapshot is None:
+    cids = set(missing_state_cids(col)) - set(skip)
+    ignore, params = ignore_dates(col), params_in_use(col, get_config(col))
+    usn, scm = col.db.first("select usn, scm from col")
+    if snapshot is None or snapshot.params is None:
         new = log_snapshot.take(col.db)
+        cids.update(all_state_cids(col))
+        new.sync = [usn, scm]
     else:
         changed, new = log_snapshot.compare(col.db, snapshot)
         for cid, how in changed.items():
             if how == "undone" and _in_step(col, cid):
                 continue  # Anki's undo put the card's earlier state back too
-            edited.add(cid)
+            cids.add(cid)
+        cids.update(c for c, kind in params.items() if kind and snapshot.params.get(c, kind) != kind)
         moved = [d for d in ignore.keys() | snapshot.ignore.keys() if ignore.get(d) != snapshot.ignore.get(d)]
         if moved:
             dids = ",".join(str(int(d)) for d in moved)
-            edited.update(col.db.list(
+            cids.update(col.db.list(
                 f"select id from cards where type != 0 and (did in ({dids}) or odid in ({dids}))"))
-    new.ignore = ignore
-    cids = set(missing_state_cids(col))
-    if thorough:
-        cids |= set(stale_state_cids(col))
-    return sorted((cids - set(skip)) | edited), edited, new
+        if thorough:
+            cids |= new.answered | set(stale_state_cids(col))
+            since, schema = snapshot.sync or (None, None)
+            if schema != scm or since > usn:  # a full sync may have replaced everything
+                cids.update(all_state_cids(col))
+            else:
+                cids.update(col.db.list("select id from cards where usn >= ? and type != 0", since))
+            new.answered, new.sync = set(), [usn, scm]
+    new.ignore, new.params = ignore, params
+    return sorted(cids), new
 
 
 def _in_step(col, cid):

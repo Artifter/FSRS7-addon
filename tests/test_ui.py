@@ -178,16 +178,21 @@ class SyncOp:
 
 class SyncQuery:
     def __init__(self, parent, op, success):
-        self.op, self.ok = op, success
+        self.op, self.ok, self.err = op, success, None
 
     def failure(self, fn):
+        self.err = fn
         return self
 
     def with_progress(self, *a):
         return self
 
     def run_in_background(self, **k):
-        self.ok(self.op(col))
+        try:
+            out = self.op(col)
+        except (ValueError, addon.optimizer.Cancelled) as e:
+            return self.err(e)
+        self.ok(out)
 
 
 addon.CollectionOp = SyncOp
@@ -222,7 +227,7 @@ assert fresh[1] == now_ms // 1000 and fresh != good and tips, fresh
 col.db.execute("update revlog set ease = 4 where id = ?", now_ms)  # history edited
 tips.clear()
 addon.run_upkeep()
-assert ops.card_state(col.get_card(card.id)) != fresh and "history changed" in tips[-1], tips
+assert ops.card_state(col.get_card(card.id)) != fresh and "updated" in tips[-1], tips
 tips.clear()
 addon.run_upkeep()
 assert not tips, "nothing left to do"
@@ -235,14 +240,22 @@ first = addon._upkeep["last_quick"]
 addon.on_state_change("overview", "deckBrowser")
 assert first > 0 and addon._upkeep["last_quick"] == first, "throttled"
 
-# after optimizing: every state recomputed, the conflict-safe way
+# without a record of the last look, every state is compared; wrong ones are replaced, the conflict-safe way
 card = col.get_card(card.id)
 card.custom_data = '{"s7":1,"f7":1,"d7":5,"t7":%d}' % (now_ms // 1000)
 col.update_card(card)
 mod_before = col.db.scalar("select mod from cards where id = ?", card.id)
 tips.clear()
-addon.recompute_all_states()
-assert ops.card_state(col.get_card(card.id))[0] != (1.0, 1.0, 5.0) and "recomputed" in tips[-1], tips
+
+
+def compare_all():
+    os.remove(addon._snapshot_path())
+    addon.reset_upkeep()
+    addon.run_upkeep(thorough=True)
+
+
+compare_all()
+assert ops.card_state(col.get_card(card.id))[0] != (1.0, 1.0, 5.0) and "updated" in tips[-1], tips
 assert col.db.scalar("select mod from cards where id = ?", card.id) == mod_before + 1
 
 # optimizing: parameters that don't predict better are only used if the user says so
@@ -257,8 +270,23 @@ for answer in (False, True):
     addon.on_optimize()
     assert "don't predict them better" in questions[0][0] and questions[0][1].get("defaultno") and seen["penalties"] is True
     assert ops.get_config(col)["params"] == ([0.5] * 34 if answer else current)
+    if answer:  # the states follow at once
+        w, h = [0.5] * 34, ops.read_histories(col)[card.id]
+        want = sys.modules["fsrs7_sync.history"].replay(sys.modules["fsrs7_sync.fsrs7"], w, h)
+        assert abs(ops.card_state(col.get_card(card.id))[0][0] / want[0] - 1) < 0.01
 addon.optimizer = real_optimizer
 ops.save_settings(col, dict(ops.get_config(col), params=current))
+warned.clear()
+addon.on_optimize()  # this collection has a handful of reviews
+assert "usable reviews; at least 400 are needed" in warned[-1], warned
+for change, first in (({}, "All decks"), ({"onlyListedDecks": True, "decks": [{"deck": "Default"}]}, "The decks listed in Settings"),
+                      ({"decks": [{"deck": "Default", "params": current}]}, "All decks without their own parameters")):
+    ops.save_settings(col, dict(ops.get_config(col), **change))
+    offered = []
+    addon.QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (offered.extend(a[3]), (None, False))[1])
+    addon.on_optimize()
+    assert offered[0] == first and offered[1:] == [r["deck"] for r in change.get("decks", [])], offered
+ops.save_settings(col, dict(ops.get_config(col), onlyListedDecks=False, decks=[]))
 
 # settings are validated fully
 good_cfg = ops.get_config(col)
@@ -372,24 +400,27 @@ save_in_settings(onlyListedDecks=False, decks=[])
 # changed parameters: every state is recomputed
 before = ops.card_state(col.get_card(card2))
 save_in_settings(params=own)
-assert "recomputed" in tips[-1] and ops.card_state(col.get_card(card2)) != before, tips
+assert "updated" in tips[-1] and ops.card_state(col.get_card(card2)) != before, tips
 save_in_settings(params=list(ops.DEFAULT_CONFIG["params"]))
 
-# parameters changed while FSRS-7 is off: the kept states follow, no card gets a new one
+# parameters changed while FSRS-7 is off: the states follow when it is switched on
 save_in_settings(enabled=False)
 wiped = col.get_card(in_exam)
 wiped.custom_data = ""
 col.update_card(wiped)
 before = ops.card_state(col.get_card(card2))
 save_in_settings(params=own)
-assert ops.card_state(col.get_card(card2)) != before and ops.card_state(col.get_card(in_exam)) is None
+assert ops.card_state(col.get_card(card2)) == before and ops.card_state(col.get_card(in_exam)) is None
+addon.on_resume()
+assert ops.card_state(col.get_card(card2)) != before and ops.card_state(col.get_card(in_exam)) is not None
 # edited while off: noticed when it is switched on, and nothing else is written
+save_in_settings(enabled=False)
 now = ops.card_state(col.get_card(card2))
 row = col.db.scalar("select max(id) from revlog where cid = ?", card2)
 col.db.execute("update revlog set ease = 1 where id = ?", row)
 mods = dict(col.db.all("select id, mod from cards where id not in (?, ?)", card2, in_exam))
 addon.on_resume()
-assert ops.card_state(col.get_card(card2)) != now and ops.card_state(col.get_card(in_exam)) is not None
+assert ops.card_state(col.get_card(card2)) != now
 assert mods == dict(col.db.all("select id, mod from cards where id not in (?, ?)", card2, in_exam))
 col.db.execute("update revlog set ease = 3 where id = ?", row)
 save_in_settings(params=list(ops.DEFAULT_CONFIG["params"]))
@@ -398,7 +429,7 @@ save_in_settings(params=list(ops.DEFAULT_CONFIG["params"]))
 reports = []
 addon.utils = types.SimpleNamespace(showText=lambda text, **k: reports.append(text), **{
     k: getattr(addon.utils, k) for k in ("askUser", "showInfo", "showWarning", "tooltip")})
-addon.recompute_all_states()
+addon.run_upkeep(thorough=True)
 addon.run_check()
 assert "Everything is right." in reports[-1] and "PROBLEMS" not in reports[-1] and "Exam: 2 reviews" in reports[-1], reports[-1]
 broken = col.get_card(card2)
@@ -463,7 +494,7 @@ edited = col.db.scalar("select max(id) from revlog where cid = ?", many[3])
 col.db.execute("update revlog set ease = 1 where id = ?", edited)
 addon.reset_upkeep()  # as after a restart: compares with the file on disk
 addon.run_upkeep()
-assert "history changed" in tips[-1] and "1 card." in tips[-1], tips
+assert "updated" in tips[-1] and "1 card." in tips[-1], tips
 assert [c for c, m in others.items() if col.db.scalar("select mod from cards where id = ?", c) != m and c != many[1]] == [many[3]]
 assert sorted(os.listdir(os.path.join(FOLDER, "user_files"))) == sorted(
     os.path.basename(p) for p in (addon._snapshot_path(), addon._record_path()))
@@ -548,6 +579,29 @@ col.remove_config(ops.CONFIG_KEY)
 addon.askUser = lambda *a, **k: True
 addon.run_rebuild()
 assert ops.installed_in_collection(col) and ops.get_config(col)["enabled"] and ops.get_config(col)["retention"] == 0.85
+
+# while it is off or removed, its data doesn't come back by the side door
+addon.on_pause()
+results.clear()
+rows = col.db.all("select * from cards")
+addon.run_rebuild()
+addon.run_reschedule()
+assert len(results) == 2 and "FSRS-7 is off" in results[0] and rows == col.db.all("select * from cards")
+addon.on_resume()
+# settings deleted on Remove stay deleted, also after a restart
+ops.remove_from_collection(col, forget_settings=True)
+kept = col.get_config(ops.CONFIG_KEY)
+addon.remember_settings()
+addon.on_profile_open()
+assert col.get_config(ops.CONFIG_KEY) == kept and "retention" not in kept and not ops.installed_in_collection(col)
+# the very first settings: cards get their states at once
+col.remove_config(ops.CONFIG_KEY)
+os.remove(addon._record_path())
+addon.on_profile_open()
+assert not col.db.scalar("select count() from cards where data like '%s7%'")
+save_in_settings()
+assert ops.card_state(col.get_card(card2)) is not None and ops.installed_in_collection(col)
+addon.SettingsDialog = real_dialog
 
 # after the add-on's folder is deleted, nothing creates it again
 real_folder = mw.addonManager.addonsFolder

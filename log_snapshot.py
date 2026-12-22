@@ -14,22 +14,31 @@ RECENT = 2000  # latest rows kept one by one, to recognise an undone answer
 
 
 class Snapshot:
-    def __init__(self, upto=0, total=0, cards=None, recent=None, ignore=None):
+    def __init__(self, upto=0, total=0, cards=None, recent=None, ignore=None, params=None):
         self.upto = upto            # newest row id seen
         self.total = total          # checksum of all rows up to it
         self.cards = cards or {}    # card id -> checksum
         self.recent = recent or {}  # row id -> (card id, checksum)
         self.ignore = ignore or {}  # deck id -> "ignore cards reviewed before" (ms)
+        self.params = params        # card id -> id of the parameters its state is made with
+        self.answered = set()       # cards answered since their state was last compared
+        self.sync = None            # [usn, scm] of the collection at that time
 
     def save(self, path):
-        head = {"format": 1, "upto": self.upto, "total": self.total, "n": len(self.cards),
+        params = self.params or {}
+        kinds = sorted(set(params.values()))
+        index = {kind: i for i, kind in enumerate(kinds)}
+        head = {"format": 2, "upto": self.upto, "total": self.total, "n": len(self.cards), "kinds": kinds,
                 "recent": [[r, c, s] for r, (c, s) in self.recent.items()],
-                "ignore": [[d, ms] for d, ms in self.ignore.items()]}
+                "ignore": [[d, ms] for d, ms in self.ignore.items()], "answered": sorted(self.answered),
+                "sync": self.sync}
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".tmp", "wb") as f:
             f.write(json.dumps(head).encode() + b"\n")
             f.write(array.array("q", self.cards.keys()).tobytes())
             f.write(array.array("q", self.cards.values()).tobytes())
+            f.write(array.array("q", params.keys()).tobytes())
+            f.write(array.array("q", (index[kind] for kind in params.values())).tobytes())
         os.replace(path + ".tmp", path)
 
     @classmethod
@@ -41,11 +50,16 @@ class Snapshot:
                 body = array.array("q")
                 body.frombytes(f.read())
             n = head["n"]
-            if head["format"] != 1 or len(body) != 2 * n:
+            m = len(body) // 2 - n
+            if head["format"] != 2 or m < 0 or len(body) != 2 * (n + m):
                 return None
-            return cls(head["upto"], head["total"], dict(zip(body[:n], body[n:])),
-                       {r: (c, s) for r, c, s in head["recent"]}, dict(head["ignore"]))
-        except (OSError, ValueError, KeyError, TypeError):
+            kinds, rest = head["kinds"], body[2 * n:]
+            out = cls(head["upto"], head["total"], dict(zip(body[:n], body[n:2 * n])),
+                      {r: (c, s) for r, c, s in head["recent"]}, dict(head["ignore"]),
+                      {c: kinds[i] for c, i in zip(rest[:m], rest[m:])})
+            out.answered, out.sync = set(head["answered"]), head["sync"]
+            return out
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
             return None
 
 
@@ -94,10 +108,17 @@ def compare(db, old):
                     break
             if not appended:
                 changed[c] = "edited"
+        # a row added in between: an answer that arrived by sync
+        answered = {c for c in differ if c not in changed}
         cards = now
+    else:
+        answered = set()
     new_rows = db.all(f"select id, cid, {ROW} from revlog where id > ? order by id", old.upto)
     for _, c, s in new_rows:
         cards[c] = cards.get(c, 0) + s
     upto = new_rows[-1][0] if new_rows else old.upto
     total = now_total + sum(s for _, _, s in new_rows)
-    return changed, Snapshot(upto, total, cards, _recent(db, upto), old.ignore)
+    new = Snapshot(upto, total, cards, _recent(db, upto), old.ignore, old.params)
+    new.sync = old.sync
+    new.answered = old.answered | answered | {c for _, c, _ in new_rows}
+    return changed, new

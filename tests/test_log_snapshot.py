@@ -74,11 +74,16 @@ for seed in range(400):
                 continue  # unchanged, or new answers at the end
             seen = [r for r in a if r[0] <= snap.upto]
             expect[cid] = "undone" if len(seen) < len(b) and b[:len(seen)] == seen else "edited"
+        snap.params = {c: rng.choice("ab") for c in range(1, rng.randint(1, 25))}
+        snap.answered, snap.sync = {rng.randint(1, 25)}, [seed, look]
         snap.save(path)
         old = ls.Snapshot.load(path)
         assert vars(old) == vars(snap), "saved and loaded unchanged"
         changed, snap = ls.compare(db, old)
         assert changed == expect, (seed, look, changed, expect)
+        more = {c for c in after if len(after[c]) > len(before.get(c, [])) and c not in expect}
+        assert more <= snap.answered and old.answered <= snap.answered <= more | old.answered | set(expect)
+        assert (snap.params, snap.sync) == (old.params, old.sync)
         fresh = ls.take(db)
         assert {c: s for c, s in snap.cards.items() if s} == {c: s for c, s in fresh.cards.items() if s}
         assert snap.total == fresh.total and snap.upto >= fresh.upto

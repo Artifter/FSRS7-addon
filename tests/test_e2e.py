@@ -518,6 +518,40 @@ for fsrs in (True, False):
           "from the preset most cards use")
 print("first settings from Deck Options OK")
 
+# ------------------------------------------------------------------ what the optimizer trains on
+from fsrs7_sync import optimizer  # noqa: E402
+
+col = new_col()
+own, sub, plain, off = [col.decks.id(n) for n in ("Own", "Own::Sub", "Plain", "Off")]
+cids = {did: [review_card(col, did, ((90, 3), (60 + did % 7, 3), (40, 2))) for _ in range(3)] for did in (own, sub, plain, off)}
+params = ops.DEFAULT_CONFIG["params"]
+
+
+def trained(deck=None, **settings):
+    """Which decks' cards are used, with how many reviews."""
+    cfg = dict(ops.DEFAULT_CONFIG, **settings)
+    h = ops.training_histories(col, cfg, deck)
+    items = sum(len(c[0]) - 1 for c in optimizer.build_dataset(h))
+    return sorted(col.decks.name(d) for d, c in cids.items() if set(c) & set(h)), items
+
+
+check(trained() == (["Off", "Own", "Own::Sub", "Plain"], 24), f"all decks {trained()}")
+rules = [{"deck": "Own", "params": params}, {"deck": "Plain", "retention": 0.8}]
+check(trained(decks=rules) == (["Off", "Plain"], 12), "a deck with its own parameters doesn't shape the shared ones")
+check(trained(decks=rules, onlyListedDecks=True) == (["Plain"], 6), "nor do decks FSRS-7 isn't used for")
+check(trained("Own", decks=rules) == (["Own", "Own::Sub"], 12), "a deck with its subdecks")
+check(trained("Own", decks=rules + [{"deck": "Own::Sub", "maxInterval": 9}]) == (["Own"], 6), "except those with their own rule")
+check(trained("Plain", decks=rules) == (["Plain"], 6), "a deck that gets its first own parameters")
+col.sched.suspend_cards([cids[plain][0]])
+check(trained()[1] == 22 and len(ops.read_histories(col)) == 12, "suspended cards are left out, only of training")
+rows = col.db.scalar("select count() from revlog")
+col.decks.remove([off])
+check(trained() == (["Own", "Own::Sub", "Plain"], 16) and col.db.scalar("select count() from revlog") == rows
+      and len(ops.read_histories(col)) == 9, "reviews of deleted cards aren't used")
+col.undo()
+check(trained() == (["Off", "Own", "Own::Sub", "Plain"], 22), "undoing the deletion brings them back")
+print("what the optimizer trains on OK")
+
 # ------------------------------------------------------------------ check my cards
 col = new_col()
 col.set_config("fsrs", True)
@@ -568,6 +602,22 @@ for c, low, high in ((easy, 1, 2), (hard, 9, 10)):
     d = history.replay(fsrs7, ops.DEFAULT_CONFIG["params"], hists[c])[2]
     check(not hists[c]["complete"] and low < d < high and abs(d - col.compute_memory_state(c).difficulty) < 0.3,
           f"an incomplete history starts from the difficulty in the log: {d}")
+# a card moved to a deck with its own parameters, and a card that came in by sync
+snap = ops.cards_to_repair(col, None)[1]
+own = [round(x * 1.1, 4) for x in ops.DEFAULT_CONFIG["params"]]
+part = col.decks.id("Own")
+ops.save_settings(col, dict(ops.get_config(col), decks=[{"deck": "Own", "params": sys.modules["fsrs7_sync.optimizer"].clip(own)}]))
+ops.restore_states(col, ops.get_config(col), ops.all_state_cids(col))
+found, snap = ops.cards_to_repair(col, snap)
+check(not found, f"nothing to do {found}")
+col.set_deck([easy], part)
+found, snap = ops.cards_to_repair(col, snap)
+check(found == [easy] and [c.id for c in ops.cards_with_wrong_state(col, ops.get_config(col), found)] == [easy], "moved card")
+col.db.execute("update col set usn = 7")
+_, snap = ops.cards_to_repair(col, snap, thorough=True)
+check(not ops.cards_to_repair(col, snap, thorough=True)[0], "all compared")
+col.db.execute("update cards set usn = 7 where id = ?", hard)
+check(ops.cards_to_repair(col, snap, thorough=True)[0] == [hard] and not ops.cards_to_repair(col, snap)[0], "a card changed by a sync")
 print("states and the review log OK")
 
 # ------------------------------------------------------------------ renamed decks, per-deck limits
@@ -658,12 +708,15 @@ for case in range(150):
     check(abs(copy.stability - anki.stability) < 1e-3 * anki.stability, f"case {case}: same reviews as Anki {rows} {answers}")
     kinds["complete" if mine["complete"] else "from the date"] += 1
 check(min(kinds.values()) > 10, f"all kinds of history covered: {kinds}")
-snap = ops.cards_to_repair(col, None)[2]
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
+ops.restore_states(col, ops.get_config(col), ops.all_state_cids(col))
+snap = ops.cards_to_repair(col, None)[1]
 conf["ignoreRevlogsBeforeDate"] = ""
 col.decks.update_config(conf)
-_, edited, snap = ops.cards_to_repair(col, snap)
-check(edited == set(col.db.list("select id from cards where did = ? and type != 0", dated)), "changing the date updates that deck's cards")
-check(not ops.cards_to_repair(col, snap)[1], "once")
+skip = ops.missing_state_cids(col)
+edited, snap = ops.cards_to_repair(col, snap, skip=skip)
+check(set(edited) == set(col.db.list("select id from cards where did = ? and type != 0", dated)), "changing the date updates that deck's cards")
+check(not ops.cards_to_repair(col, snap, skip=skip)[0], "once")
 print(f"“Ignore cards reviewed before” like Anki OK {dict(kinds)}")
 
 # ------------------------------------------------------------------ version 1 upgrade

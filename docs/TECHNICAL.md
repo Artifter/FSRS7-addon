@@ -37,7 +37,7 @@ Pause.
 - **Decks:** a rule covers its subdecks, and the closest rule wins. Values left at
   "Same as all" follow the General tab. Rules remember the deck's id and follow
   renames; a deck renamed on a phone is updated when a computer with the add-on
-  syncs.
+  syncs, which then syncs once more to tell the phone.
 - **Own parameters:** list the deck, then pick it in *Optimize parameters…*.
 - **"Ignore cards reviewed before"** in Deck Options is respected, for training and
   for card states.
@@ -51,12 +51,14 @@ day starts, so due times don't jump at the switch. Again counts as a lapse only 
 review cards. Anki's built-in FSRS switches at half a day.
 
 ## Keeping states in step
-States are derived from the review log. The add-on recomputes them for cards that
-have none, that were answered without the script (for example while paused), or whose
-history was edited. It checks at startup, after each sync, after a change of settings
-and when you return to the deck list. To recognise edits it keeps a small checksum
-per card in `user_files` on that computer. Undoing an answer isn't an edit: Anki puts
-the card's earlier state back, so nothing is recomputed and your undo history stays.
+States are derived from the review log and the parameters. The add-on compares them
+with the log and replaces wrong ones: at startup, after each sync, after a change of
+settings and when you return to the deck list. It looks at cards that have no state,
+whose history was edited, that were answered or came in by sync since the last look, or
+that use other parameters now (changed in Settings or on another computer, or the card
+moved to another deck). For that it keeps a small file in `user_files` on that computer.
+Undoing an answer needs no correction: Anki puts the card's earlier state back, and your
+undo history stays.
 
 When two devices changed the same card, Anki keeps the copy with the newer
 modification time. These automatic writes therefore only move that time one second
@@ -107,13 +109,17 @@ A pure Python port of fsrs-rs's FSRS-7 training with its settings of 13 December
 100,000 reviews take about 2 seconds. If the new parameters don't predict your
 reviews better than the current ones, it asks before using them.
 
+It trains on the cards that will use the parameters: not on decks with their own or
+decks FSRS-7 isn't used for, not on suspended cards (as in Anki), and not on the
+reviews of deleted cards, which Anki keeps in its log.
+
 ## Upgrading from version 1
 Version 1 stored FSRS-7 values in Anki's own memory state. On first start, the
 add-on offers to restore the values Anki computes from your review history.
 
 ## Tests
 Most need `pip install anki` and node;
-the last seven also need `aqt pyqt6 pyqt6-webengine` and
+the last eight also need `aqt pyqt6 pyqt6-webengine` and
 `QT_QPA_PLATFORM=offscreen`.
 
 ```
@@ -125,6 +131,7 @@ python tests/test_e2e.py .             # real Anki backend, install to removal
 python tests/test_sync_conflict.py .   # two devices and Anki's sync server
 python tests/replay_check.py . DATA    # replay review logs, check every decision
 python tests/test_sync_settings.py .   # settings on several devices and a phone
+python tests/test_random_sync.py .     # two computers and a phone used at random
 python tests/test_ui.py .              # menus, dialogs, automatic upkeep
 python tests/test_random_use.py .      # random sequences of everything a user can do
 python tests/test_real_anki.py .       # the real Anki app and its reviewer

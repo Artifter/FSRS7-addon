@@ -326,6 +326,22 @@ try:
             check(other.quiet() and len(asks.asked) == 1 + keep, f"asked once, on one computer {asks.asked}")
     print("changes on two computers: asked once, both follow")
 
+    # ---- a deck renamed on the phone: its rule reaches the phone again
+    pc, phone, second = household(next(users), 2)
+    did = pc.col.decks.id("Exam")
+    pc.change(decks=[{"deck": "Exam", "maxInterval": 9}])
+    for d in (pc, second, phone):
+        d.sync()
+    phone.col.decks.rename(did, "Finals")
+    for d in (phone, pc, phone):
+        d.sync()
+    for d in (pc, phone):
+        check(d.col.get_config("fsrs7SyncConfig")["decks"][0]["deck"] == "Finals"
+              and '"deck": "Finals"' in d.col.get_config("cardStateCustomizer"), "the rule follows the rename everywhere")
+    second.sync()
+    check(second.quiet() and pc.quiet(), "without questions")
+    print("a deck renamed on the phone keeps its rule there")
+
     # ---- undoing Pause is a change too
     pc, phone = household(next(users))
     pc.addon.on_pause()

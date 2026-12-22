@@ -177,7 +177,8 @@ def optimize():
     asked, tips = [], []
     addon.QInputDialog = type("Pick", (), {"getItem": staticmethod(lambda *a, **k: (a[3][0], True))})
     addon.askUser = lambda text, **k: asked.append(text) or True
-    addon.showInfo = addon.showWarning = lambda text, **k: asked.append("MESSAGE: " + text)
+    addon.showInfo = lambda text, **k: asked.append(text)
+    addon.showWarning = lambda text, **k: asked.append("MESSAGE: " + text)
     addon.tooltip = lambda text, **k: tips.append(text)
     started = time.time()
     addon.on_optimize()
@@ -189,7 +190,7 @@ def optimize():
         check(asked and asked[0].startswith("New FSRS-7 parameters saved") and params != w,
               f"Optimize ran from the menu in {time.time() - started:.1f} s: {asked[:1]}")
         check(json.dumps(params) in mw.col.get_config("cardStateCustomizer"), "new parameters are in the synced script")
-        check(tips and "recomputed for" in tips[-1] and not ops.missing_state_cids(mw.col),
+        check(tips and "updated the FSRS-7 state" in tips[-1] and not ops.missing_state_cids(mw.col),
               f"states recomputed with them: {tips[-1:]}")
         undo()
     step(wait, 200)

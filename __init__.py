@@ -83,45 +83,27 @@ def on_settings():
         apply_settings(d.value())
 
 
-def _all_params(cfg):
-    return [cfg["params"], {r["deck"]: r["params"] for r in cfg["decks"] if "params" in r}]
-
-
-def _coverage(cfg):
-    return [cfg["onlyListedDecks"], sorted(r["deck"] for r in cfg["decks"])]
-
-
 def apply_settings(cfg):
-    before = get_config()
+    was_on = get_config()["enabled"]
     ops.save_settings(mw.col, cfg)
     remember_settings()
-    new_params = _all_params(before) != _all_params(cfg)
     if not cfg["enabled"]:
-        if new_params:
-            recompute_all_states()  # the states kept for later must fit the new parameters
-        tooltip("FSRS-7 is off. Sync to turn it off on your other devices." if before["enabled"]
-                else "FSRS-7 settings saved.")
+        tooltip("FSRS-7 is off. Sync to turn it off on your other devices." if was_on else "FSRS-7 settings saved.")
         return
     warn_other_scheduler()
     tooltip("FSRS-7 settings saved. Sync to send them to your other devices.")
-    if new_params:
-        recompute_all_states()
-    elif not before["enabled"] or _coverage(before) != _coverage(cfg):
-        # whatever happened while it was off or didn't cover a deck
-        recompute_all_states(only_different=True, quiet=True)
+    run_upkeep(thorough=True)  # states follow the parameters, newly covered decks get theirs
 
 
 # ---------------------------------------------------------------- optimizer
-
-def _ids(ids):
-    return "(" + ",".join(str(int(i)) for i in ids or [0]) + ")"
-
 
 def on_optimize():
     if blocked_by_newer_version():
         return
     cfg = get_config()
-    targets = ["All decks (global parameters)"] + [r["deck"] for r in cfg.get("decks", [])]
+    shared = ("All decks without their own parameters" if any("params" in r for r in cfg["decks"])
+              else "The decks listed in Settings" if cfg["onlyListedDecks"] else "All decks")
+    targets = [shared] + [r["deck"] for r in cfg["decks"]]
     target, ok = QInputDialog.getItem(mw, "FSRS-7 optimizer", "Optimize parameters for:", targets, 0, False)
     if not ok:
         return
@@ -130,17 +112,13 @@ def on_optimize():
     start = (rule or {}).get("params") or cfg["params"]
 
     def op(col):
-        hists = ops.read_histories(col)
-        if not is_global:
-            names = {d.id: d.name for d in col.decks.all_names_and_ids()}
-            dids = {did for did, n in names.items() if n == target or n.startswith(target + "::")}
-            keep = set(col.db.list(
-                f"select id from cards where did in {_ids(dids)} or odid in {_ids(dids)}"))
-            hists = {cid: h for cid, h in hists.items() if cid in keep}
+        hists = ops.training_histories(col, cfg, None if is_global else target)
         data = optimizer.build_dataset(hists, max_reviews=int(cfg["optimizerMaxReviews"]))
         n_items = sum(len(c[0]) - 1 for c in data)
+        used = f"{n_items:,} reviews of {len(data):,} cards"
         if n_items < 400:
-            raise ValueError(f"Only {n_items} usable reviews; at least 400 are needed.")
+            raise ValueError(f"Only {n_items} usable reviews; at least 400 are needed. Reviews of deleted and "
+                             "suspended cards don't count.")
         t0 = shown = time.time()
 
         def progress(done, total):
@@ -153,19 +131,19 @@ def on_optimize():
             shown = now
             eta = (now - t0) / max(done, 1) * (total - done)
             mw.taskman.run_on_main(lambda: mw.progress.update(
-                label=f"Optimizing FSRS-7 on {n_items} reviews… about {int(eta)} s left",
+                label=f"Optimizing FSRS-7 on {used}… about {int(eta)} s left",
                 value=done, max=total))
             return True
 
         w, before, after, better = optimizer.optimize(
             data, start=start, epochs=int(cfg["optimizerEpochs"]), progress=progress,
             penalties=cfg["optimizerSchedulingPenalties"])
-        return w, before, after, better, n_items
+        return w, before, after, better, used
 
     def done(res):
-        w, before, after, better, n = res
+        w, before, after, better, used = res
         if not better and not askUser(
-                f"Optimized on {n} reviews, but the new parameters don't predict them better than your "
+                f"Optimized on {used}, but the new parameters don't predict them better than your "
                 f"current ones (log loss {after:.4f}, now {before:.4f}).\n\nUse the new ones anyway? "
                 "Only useful if you optimized with an older version of this add-on, which didn't "
                 "guard against very short same-day intervals and sudden interval jumps.",
@@ -180,10 +158,10 @@ def on_optimize():
                     r["params"] = w
         ops.save_settings(mw.col, cfg2)
         remember_settings()
-        if askUser(f"New FSRS-7 parameters saved for {target} (log loss {before:.4f} → {after:.4f}, "
-                   f"{n} reviews).\n\nRecompute every card's FSRS-7 state with them now? This "
-                   "never overrides answers given on devices that haven't synced yet."):
-            recompute_all_states()
+        showInfo(f"New FSRS-7 parameters saved for {target} (log loss {before:.4f} → {after:.4f}, "
+                 f"{used}).\n\nYour next answers use them. Cards that are already scheduled keep their "
+                 "dates; Reschedule all cards moves them too.")
+        run_upkeep(thorough=True)  # the cards' states follow the parameters
 
     def failed(err):
         if isinstance(err, optimizer.Cancelled):
@@ -220,8 +198,16 @@ class RescheduleDialog(QDialog):
         lay.addWidget(bb)
 
 
+def blocked_while_off():
+    """While FSRS-7 is off or removed, its data shouldn't come back by the side door."""
+    if get_config()["enabled"]:
+        return False
+    showInfo("FSRS-7 is off. Choose Resume FSRS-7 scheduling first.")
+    return True
+
+
 def run_reschedule():
-    if blocked_by_newer_version():
+    if blocked_by_newer_version() or blocked_while_off():
         return
     d = RescheduleDialog(mw)
     if d.exec():
@@ -229,7 +215,7 @@ def run_reschedule():
 
 
 def run_rebuild():
-    if not blocked_by_newer_version() and askUser(
+    if not blocked_by_newer_version() and not blocked_while_off() and askUser(
             "Recompute every reviewed card's FSRS-7 state from its review history?\n\nDue dates don't "
             "change. Edit › Undo reverts it.\n\n" + SYNC_FIRST.replace("\n", " ")):
         rebuild()
@@ -237,7 +223,7 @@ def run_rebuild():
 
 def rebuild(reschedule=False, keep_manual=False):
     cfg = get_config()
-    if cfg["enabled"] and not ops.installed_in_collection(mw.col):
+    if not ops.installed_in_collection(mw.col):
         ops.save_settings(mw.col, cfg)  # first use: switch the scheduler on as well
         remember_settings()
 
@@ -321,22 +307,6 @@ def run_check():
     QueryOp(parent=mw, op=lambda col: ops.check_collection(col, progress),
             success=lambda out: utils.showText(check_report(out), parent=mw, title="FSRS-7 check", copyBtn=True)
             ).failure(failed).with_progress("Checking your cards…").run_in_background()
-
-
-def recompute_all_states(only_different=False, quiet=False):
-    """Recompute every FSRS-7 state from the review log, the conflict-safe way
-    (see ops.save_derived). Due dates are not moved."""
-    cfg = get_config()
-
-    def op(col):
-        cids = ops.all_state_cids(col, only_existing=not cfg["enabled"])
-        return ops.restore_states(col, cfg, cids, only_different)
-
-    def done(out):
-        if out.count or not quiet:
-            tooltip(f"FSRS-7 states recomputed for {out.count} cards.")
-
-    CollectionOp(mw, op).success(done).run_in_background()
 
 
 # ---------------------------------------------------------------- pause / remove
@@ -525,7 +495,7 @@ _upkeep = {}
 def reset_upkeep():
     """Forget what belongs to the profile that was open before."""
     _upkeep.clear()
-    _upkeep.update(running=False, again=None, skip=set(), decks=None, snapshot=None, last_quick=0)
+    _upkeep.update(running=False, again=None, skip=set(), snapshot=None, last_quick=0)
 
 
 reset_upkeep()
@@ -547,13 +517,9 @@ def _snapshot_path():
 
 
 def run_upkeep(thorough=False):
-    """Keep FSRS-7 states in step with the review history:
-    - cards without a state (e.g. after FSRS Helper's "Clear custom data") get
-      one from their review history;
-    - thorough (at startup, after a sync or a change of settings): so do cards
-      answered where the scheduling script didn't run;
-    - cards whose existing history was edited (e.g. by FSRS Helper's "Remedy
-      Hard misuse") are recomputed, only those.
+    """Keep FSRS-7 states in step with the review history and the parameters. See
+    ops.cards_to_repair for the cards that are looked at; `thorough` at startup,
+    after a sync or a change of settings.
     Looking runs in the background; only our customData keys are written,
     conflict-safe (see ops.save_derived)."""
     col = mw.col
@@ -567,16 +533,11 @@ def run_upkeep(thorough=False):
     cfg = get_config()
     if not cfg.get("enabled") or not ops.installed_in_collection(col) or ops.newer_elsewhere(col):
         return
-    decks = _coverage(cfg)
-    if decks != _upkeep["decks"]:  # other decks are covered now, maybe changed on another computer
-        _upkeep.update(decks=decks, skip=set())
-        thorough = True
     path, skip, last = _snapshot_path(), set(_upkeep["skip"]), _upkeep["snapshot"]
 
     def remember(new, old):
-        if not _installed():
-            return new
-        if old is None or (new.upto, new.total, new.ignore) != (old.upto, old.total, old.ignore):
+        parts = ("upto", "total", "ignore", "params", "answered", "sync")
+        if _installed() and (old is None or any(getattr(new, p) != getattr(old, p) for p in parts)):
             try:
                 new.save(path)
             except OSError as e:
@@ -585,8 +546,11 @@ def run_upkeep(thorough=False):
 
     def detect(col):
         old = last or log_snapshot.Snapshot.load(path)
-        cids, edited, new = ops.cards_to_repair(col, old, thorough, skip)
-        return cids, edited, new if cids else remember(new, old), old
+        looked_at, new = ops.cards_to_repair(col, old, thorough, skip)
+        wrong = [c.id for c in ops.cards_with_wrong_state(col, cfg, looked_at)]
+        # nothing to give these: no history, or a deck FSRS-7 isn't used for
+        idle = set(looked_at) & set(ops.missing_state_cids(col)) - set(wrong)
+        return wrong, idle, new if wrong else remember(new, old), old
 
     def finished(snapshot=None):
         _upkeep["running"] = False
@@ -601,22 +565,20 @@ def run_upkeep(thorough=False):
         finished()
 
     def detected(res):
-        cids, edited, new, old = res
-        if not cids:
+        wrong, idle, new, old = res
+        _upkeep["skip"] = _upkeep["skip"] - set(wrong) | idle
+        if not wrong:
             finished(new)
             return
 
         def write(col):
-            out = ops.restore_states(col, cfg, cids)
-            out.left = (set(ops.missing_state_cids(col)) | set(ops.stale_state_cids(col))) & set(cids)
+            out = ops.restore_states(col, cfg, wrong)
             remember(new, old)
             return out
 
         def done(out):
-            _upkeep["skip"].update(out.left)
             if out.count:
-                tooltip(f"FSRS-7: {'review history changed, ' if edited else ''}"
-                        f"updated the FSRS-7 state of {out.count} card{'s' if out.count > 1 else ''}.")
+                tooltip(f"FSRS-7: updated the FSRS-7 state of {out.count} card{'s' if out.count > 1 else ''}.")
             finished(new)
 
         CollectionOp(mw, write).success(done).failure(failed).run_in_background()
@@ -733,7 +695,7 @@ _session = {}
 
 def reset_session():
     _session.clear()
-    _session.update(synced=False, syncing=False, sync_failed=False, settled=False, warned=False,
+    _session.update(synced=False, syncing=False, sync_failed=False, settled=False, warned=False, sent=False,
                     mod=mw.col.db.scalar("select mod from col") if mw.col else None)
 
 
@@ -814,12 +776,15 @@ def settle_settings():
             _session["warned"] = True
             showWarning(NEWER_ELSEWHERE)
         return
-    text = check_settings()
+    text, before = check_settings(), col.db.scalar("select mod from col")
     needs_repair = ops.migrate(col)
     saved = col.get_config(ops.CONFIG_KEY, None)
-    if saved and ops.validate(get_config()) is None:
+    if saved and "retention" in saved and ops.validate(get_config()) is None:  # else deleted on Remove
         ops.save_settings(col, get_config(), by_user=False)
     remember_settings()
+    # e.g. a deck renamed on the phone: its rule has to reach the phone. If another
+    # device syncs first, Anki's server overwrites it with the old settings again.
+    corrected = col.db.scalar("select mod from col") != before
     if needs_repair and not _session.get("repair_asked"):
         _session["repair_asked"] = True
         if askUser("FSRS-7 Sync was updated. Version 1 wrote FSRS-7 values into Anki's own "
@@ -835,6 +800,11 @@ def settle_settings():
             lambda out: offer_sync(text)).run_in_background()
     elif text:
         offer_sync(text)
+    elif corrected and _session["synced"] and not _session["sent"]:
+        _session["sent"] = True  # once in a row at most
+        mw.on_sync_button_clicked()
+        return
+    _session["sent"] = False
 
 
 def on_sync_will_start():
