@@ -164,7 +164,7 @@ optimized.
 
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.4.0`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.4.1`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;

@@ -3,3 +3,9 @@ __pycache__/
 *.ankiaddon
 meta.json
 user_files/
+# personal data: never commit it
+*.revlog
+*.anki2
+*.anki21b
+*.apkg
+*.colpkg

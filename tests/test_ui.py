@@ -559,10 +559,11 @@ assert [x.values for x in g.series] == [[0.91, 0.85, 0.91, 0.85], [1.0, 1.0, 0.9
 assert g.series[2].dots[2] == max(g.series[2].dots) == 7, "bigger dots for more answers"
 assert "On 700 answers in 3 decks, FSRS-7 was 1.4 and FSRS-6 8.6 percentage points off on average; after a day or more, 0.8 and 5.0." in tab.note.text() \
     and "Both were fitted" in tab.note.text(), tab.note.text()
+assert [n for _, n in charts.time_axis([6 / 86400, 0.002, 400])["ticks"]][:2] == ["10 s", "1 min"], "answers seconds apart have a time too"
 tab.kind.setCurrentIndex(3)
 assert "after answering Good" in tab.title.text() and "after a day or more" not in tab.note.text() and "same day" not in tab.note.text()
 tab.kind.setCurrentIndex(1)
-assert "should remember a new card after answering Again" in tab.title.text() and "too few" in tab.note.text() and len(tab.plot.graph.series) == 2
+assert tab.plot.graph.rows[0][0] == tab.plot.graph.ticks[0][1] == "1 min" and "should remember a new card after answering Again" in tab.title.text() and "too few" in tab.note.text() and len(tab.plot.graph.series) == 2
 tab.kind.setCurrentIndex(0)
 tab.numbers.setChecked(True)
 assert [tab.table.item(0, c).text() for c in range(4)] == ["about 3 min (200 answers)", "91%", "100%", "90%"]

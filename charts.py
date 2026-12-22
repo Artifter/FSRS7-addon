@@ -20,8 +20,8 @@ COLORS = {"seven": ("#257de0", "#338ced"), "six": ("#f47230", "#e76624")}
 SIX, SEVEN, REAL = "FSRS-6", "FSRS-7", "What you really remembered"
 GRAPHS = ["How much you remember", "How reliable the predictions are", "Cards due in the next 30 days"]
 KINDS = ["All reviews", "After Again", "After Hard", "After Good", "After Easy", "New cards, first review"]
-TIMES = [("1 min", 1 / 1440), ("10 min", 10 / 1440), ("1 h", 1 / 24), ("6 h", 0.25), ("1 day", 1), ("3 days", 3),
-         ("10 days", 10), ("30 days", 30), ("90 days", 90), ("1 year", 365), ("3 years", 1095), ("10 years", 3650)]
+TIMES = [("10 s", 10 / 86400), ("1 min", 1 / 1440), ("10 min", 10 / 1440), ("1 h", 1 / 24), ("6 h", 0.25), ("1 day", 1),
+         ("3 days", 3), ("10 days", 10), ("30 days", 30), ("90 days", 90), ("1 year", 365), ("3 years", 1095), ("10 years", 3650)]
 
 
 def percent(x):
@@ -87,7 +87,7 @@ def expected_graph(r, kind):
     """Without enough answers: what both versions expect of a new card."""
     rating = kind if 1 <= kind <= 4 else 3
     e = r.expected[rating - 1]
-    nearest = [(name, min(range(len(e.days)), key=lambda i: abs(math.log(e.days[i] / t)))) for name, t in TIMES if t <= 30]
+    nearest = [(name, min(range(len(e.days)), key=lambda i: abs(math.log(e.days[i] / t)))) for name, t in TIMES if e.days[0] <= t * 1.01 and t <= 30]
     return SimpleNamespace(
         title=f"How well you should remember a new card after answering {KINDS[rating][6:]}",
         note="Your answers of this kind are still too few, or too close together in time, to show what you really "

@@ -145,10 +145,22 @@ def play(user, seed):
             d.sync()
             wait(5)
     cfgs = [{k: v for k, v in d.col.get_config("fsrs7SyncConfig").items()} for d in devices]
+    names = [d.col.db.all("select id, name from decks order by id") for d in devices]
+    clash = not names[0] == names[1] == names[2] and not cfgs[0] == cfgs[1] == cfgs[2]
+    if clash:
+        # Two decks got the same name on two devices before a sync: Anki adds a "+" to one,
+        # and can leave it with different names on the devices for good. Each computer's
+        # rules follow the name the deck has there; all else must still be the same.
+        done["rules for a deck that Anki names differently"] += 1
+        assert any(n.split("\x1f")[-1].endswith("+") for x in names for _, n in x), names
+        for d, c in ((pc, cfgs[0]), (pc2, cfgs[1])):
+            assert all(r["deck"] == d.col.decks.name(r["id"]) for r in c["decks"]), "the rule follows its deck"
+            assert not d.on() or d.ops.build_block(d.addon.get_config()) in d.col.get_config("cardStateCustomizer"), "script"
+        cfgs = [dict(c, decks=[{k: v for k, v in r.items() if k != "deck"} for r in c["decks"]]) for c in cfgs]
     assert cfgs[0] == cfgs[1] == cfgs[2], ("settings differ", log[-9:], [
         {k: str(c.get(k))[:150] for k in c if not c.get(k) == cfgs[0].get(k) == cfgs[1].get(k) == cfgs[2].get(k)} for c in cfgs])
     scripts = [d.col.get_config("cardStateCustomizer") or "" for d in devices]
-    assert scripts[0] == scripts[1] == scripts[2] and pc.on() == cfgs[0]["enabled"], "script"
+    assert (clash or scripts[0] == scripts[1] == scripts[2]) and pc.on() == cfgs[0]["enabled"], "script"
     if pc.on():
         assert pc.ops.build_block(pc.addon.get_config()) in scripts[0], "script fits the settings"
     logs = [d.col.db.list("select id from revlog where ease > 0 order by id") for d in devices]
