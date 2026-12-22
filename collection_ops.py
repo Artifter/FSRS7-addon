@@ -33,7 +33,7 @@ CD_KEYS = ("s7", "f7", "d7", "t7")
 SCHEMA_VERSION = 8
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
-SCRIPT_VERSION = 1
+SCRIPT_VERSION = 2
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_SUSPENDED = -1

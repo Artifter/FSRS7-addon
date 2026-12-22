@@ -1,5 +1,5 @@
 """Two computers with the add-on and a phone without it, used at random and synced through
-Anki's own sync server. In the end all have the same settings and script, no answer is
+Anki's own sync server. Some answers are given where the script doesn't run. In the end all have the same settings and script, no answer is
 lost, and every card's FSRS-7 state fits its review history.
 
     QT_QPA_PLATFORM=offscreen python tests/test_random_sync.py ADDON_DIR [SEEDS] [FIRST]
@@ -30,7 +30,7 @@ def wait(seconds):  # time.sleep doesn't work under faketime
 
 
 src = open(os.path.join(HERE, "test_sync_settings.py")).read()
-src = src[:src.index("def household(")].replace("range(14)", f"range({SEEDS})")
+src = src[:src.index("def household(")].replace("range(15)", f"range({SEEDS})")
 src = src.replace("time.sleep(", "wait(").replace("range(100)", "range(100000)")
 exec(compile(src, "test_sync_settings.py", "exec"))  # the devices and the sync server
 from anki.scheduler_pb2 import SchedulingStates  # noqa: E402
@@ -41,12 +41,12 @@ node = subprocess.Popen(["node", os.path.join(HERE, "runjs_server.js")], stdin=s
 done = collections.Counter()
 
 
-def answer(device, cid, rating):
+def answer(device, cid, rating, script=True):
     """Answer like the reviewer, with the synced script if there is one."""
     col, card = device.col, device.col.get_card(cid)
     states = col._backend.get_scheduling_states(cid)
     states.current.custom_data = card.custom_data
-    if device.on():
+    if device.on() and script:
         node.stdin.write(json.dumps({
             "states": MessageToDict(states, always_print_fields_with_no_presence=True),
             "script": col.get_config("cardStateCustomizer"),
@@ -54,12 +54,15 @@ def answer(device, cid, rating):
             "ctx": {"deckName": col.decks.name(card.odid or card.did), "seed": str(cid + card.reps)}}) + "\n")
         node.stdin.flush()
         out = json.loads(node.stdout.readline())
-        assert "error" not in out, out
+        assert "error" not in out and not out["logged"], out
         new = SchedulingStates()
         ParseDict(out["states"], new)
         for k in ("again", "hard", "good", "easy"):
             getattr(new, k).custom_data = json.dumps(out["customData"][k], separators=(",", ":"))
         states = new
+    else:  # Anki keeps the card's own data
+        for k in ("again", "hard", "good", "easy"):
+            getattr(states, k).custom_data = card.custom_data
     card.start_timer()
     col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=rating - 1))
 
@@ -101,7 +104,7 @@ def play(user, seed):
             d.answer = rng.random() < 0.5
         if what == "study":
             for cid in rng.sample(d.col.db.list("select id from cards where queue in (1, 2, 3) order by id"), 3):
-                answer(d, cid, rng.choice([1, 3, 3, 4]))
+                answer(d, cid, rng.choice([1, 3, 3, 4]), script=d is not phone or rng.random() < 0.7)
                 answers += 1
             wait(5)
             if addon and rng.random() < 0.5:

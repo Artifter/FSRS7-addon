@@ -105,6 +105,26 @@ console.log('Anki memory state untouched in every case: OK');
   keepsMem(stale);
   console.log('stored state older than the last answer -> Anki\'s memory state used instead: OK');
 }
+// The same in (re)learning, where a missed lapse would even be ignored: Anki tells
+// the time since the last answer in seconds.
+{
+  const now = Math.floor(Date.now()/1000), nexts = () => JSON.parse(JSON.stringify([relrn, relrn, rv(1), rv(4)])), stepsOf = secs => ({remainingSteps:1, scheduledSecs:600, elapsedSecs:secs, memoryState:MS});
+  const relearn = secs => ({relearning:{review:{...rv(1).review, lapses:1}, learning:stepsOf(secs)}}), learn = secs => ({learning:stepsOf(secs)});
+  const pick = r => JSON.stringify([r.states.again, r.states.hard, r.states.good, r.states.easy, r.customData.good.s7, r.customData.good.d7]);
+  const aged = days => ({s7:10, f7:8, d7:5, t7:now - Math.round(days*86400)});
+  for (const [name, cur] of [['relearning', relearn], ['learning', learn]]) {
+    for (const [secs, days, valid] of [[600, 30, false], [0, 3, false], [5*86400, 30, false], [2**32 - 300, 30, false],  // answered elsewhere since
+                                       [600, 0.007, true], [600, 0.99, true], [86400, 1.9, true], [5*86400, 5.9, true], [2**32 - 300, 0.01, true]]) {
+      const used = pick(run(cur(secs), nexts(), aged(days))) !== pick(run(cur(secs), nexts(), {}));
+      if (used !== valid) throw new Error(`${name}, Anki says ${secs} s, state ${days} days old: ${used ? 'outdated state used' : 'valid state ignored'}`);
+    }
+    // 5 minutes below zero in Anki's unsigned number is not 136 years
+    if (pick(run(cur(2**32 - 300), nexts(), {})) !== pick(run(cur(0), nexts(), {}))) throw new Error(name + ': shown early -> 136 years');
+  }
+  const good = run(relearn(600), nexts(), aged(30)).states.good.normal.review.scheduledDays;
+  if (good > 20) throw new Error('lapse ignored: Good ' + good + ' days');
+  console.log('the same for learning and relearning cards, also when shown early: OK');
+}
 // A stored state that isn't made of positive numbers (another tool wrote those
 // keys) is ignored like a missing one, instead of making every interval NaN.
 {

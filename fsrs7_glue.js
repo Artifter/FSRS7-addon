@@ -79,12 +79,21 @@ function fsrs7Schedule() {
   // written by some other tool, and would make every interval NaN)
   function pos(x) { var v = +x; return x !== undefined && x !== null && isFinite(v) && v > 0; }
   var stored = pos(cur.s7) && pos(cur.f7) && pos(cur.d7) && pos(cur.t7);
+  // Days since the last answer of a card in (re)learning, as Anki sees it (the
+  // review part of a relearning card only holds the interval). Anki takes them
+  // from the due time and the deck's steps, not from this script's delays. On a
+  // card shown early that can be below zero, which becomes about 136 years in
+  // Anki's unsigned number; "| 0" makes it negative again.
+  var step = curN.learning || (curN.relearning && curN.relearning.learning) || null;
+  var stepDays = step ? Math.max(0, step.elapsedSecs | 0) / 86400 : 0;
   // A stored state older than the card's last answer (answered where this
-  // script didn't run) would skip that answer. With FSRS on, Anki keeps a review
-  // card's interval and due date in step with its last answer, so elapsedDays
-  // shows it; Anki's memory state, used instead below, has seen that answer.
-  if (stored && curN.review && curN.review.memoryState &&
-      (now - +cur.t7) / 86400 > curN.review.elapsedDays + 2) stored = false;
+  // script didn't run) would skip that answer, even a lapse. Anki's memory state,
+  // used instead below, has seen it. With FSRS on, Anki keeps a review card's
+  // interval and due date in step with its last answer, so elapsedDays shows it.
+  // Two days of tolerance: this script's delays (under a day) and Hard on a step
+  // of days both make Anki's number too small, and it can count whole days.
+  var seen = step ? stepDays : curN.review && curN.review.memoryState ? curN.review.elapsedDays : null;
+  if (stored && seen !== null && (now - +cur.t7) / 86400 > seen + 2) stored = false;
   if (curKind === "new") {
     prev = null; // also after "Reset": a stored state from before no longer applies
   } else if (stored) {
@@ -99,10 +108,7 @@ function fsrs7Schedule() {
     if (ms && ms.stability > 0) prev = FSRS7.fromS90(w, ms.stability, ms.difficulty || 5);
     else if (curReview) prev = FSRS7.fromS90(w, Math.max(curReview.scheduledDays, 1), 5);
     else prev = FSRS7.fromS90(w, 0.5, 5);
-    // time since the last answer; while relearning that is the lapse, and the
-    // review part only holds the interval
-    var step = curN.learning || (curN.relearning && curN.relearning.learning);
-    if (step) elapsed = (step.elapsedSecs || 0) / 86400;
+    if (step) elapsed = stepDays;
     else if (curReview) elapsed = Math.max(0, curReview.elapsedDays);
   }
   // Anki refuses an answer whose customData is over 100 bytes (UTF-8, as

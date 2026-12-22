@@ -93,6 +93,10 @@ def mem_of(n):
     return None
 
 
+node = subprocess.Popen(["node", os.path.join(HERE, "runjs_server.js")], stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, text=True)
+
+
 def run_script(col, cid):
     """What the reviewer does: scheduling states + stored customData -> script."""
     card = col.get_card(cid)
@@ -104,16 +108,16 @@ def run_script(col, cid):
     payload = {
         "states": MessageToDict(states, always_print_fields_with_no_presence=True),
         "customData": {k: json.loads(card.custom_data or "{}") for k in RATINGS},
-        # like the reviewer: a 64-bit seed (made a BigInt by runjs.js)
+        # like the reviewer: a 64-bit seed (made a BigInt by the runner)
         "ctx": {"deckName": col.decks.name(card.odid or card.did),
                 "seed": str((cid * 2654435761 + card.reps) % 2**64)},
         "script": script,
     }
-    proc = subprocess.run(["node", os.path.join(HERE, "runjs.js")], input=json.dumps(payload),
-                          capture_output=True, text=True, check=True)
+    node.stdin.write(json.dumps(payload) + "\n")
+    node.stdin.flush()
+    out = json.loads(node.stdout.readline())
     # the script logs and falls back to Anki's own states on any internal error
-    check(proc.stderr.strip() == "", f"script error: {proc.stderr.strip()[:500]}")
-    out = json.loads(proc.stdout)
+    check("error" not in out and not out["logged"], f"script error: {str(out)[:500]}")
     new = SchedulingStates()
     ParseDict(out["states"], new)
     for k in RATINGS:
@@ -563,6 +567,96 @@ check(not ops.check_collection(col).wrong and ops.first_config(col) and len(ops.
       and ops.card_fsrs7_interval(col, col.get_card(lost)), "looking works")
 check(ops.rebuild_states(col, ops.get_config(col), True).moved == 2 == ops.effect_of_moves(ops.planned_moves(col, ops.get_config(col))).cards, "moving too")
 print("cards without a deck OK")
+
+# ------------------------------------------------------------------ answers given where the script doesn't run
+def plain_answer(col, cid, rating):
+    card = col.get_card(cid)
+    card.start_timer()
+    states = col._backend.get_scheduling_states(cid)
+    for k in RATINGS + ("current",):
+        getattr(states, k).custom_data = card.custom_data
+    col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=rating))
+
+
+def wait(col, cid, secs):
+    """`secs` pass on a card: its due time, last answer and FSRS-7 state get older."""
+    c = col.get_card(cid)
+    c.due -= int(secs) if c.queue == 1 else int(secs // 86400)
+    c.last_review_time -= int(secs)
+    col.update_card(c)
+    if has_our_keys(col, cid):
+        age(col, cid, int(secs))
+
+
+def after_good(col, cid, state="stored"):
+    """The FSRS-7 state after Good, with the stored state or without one."""
+    c = col.get_card(cid)
+    kept = c.custom_data
+    if state is None:
+        c.custom_data = ""
+        col.update_card(c)
+    out = json.loads(run_script(col, cid).good.custom_data)
+    c.custom_data = kept
+    col.update_card(c)
+    return [out[k] for k in ("s7", "f7", "d7")]
+
+
+def same(a, b, rel=2e-3):
+    return all(abs(x - y) <= rel * abs(y) for x, y in zip(a, b))
+
+
+DAY, w = 86400, ops.DEFAULT_CONFIG["params"]
+seen = collections.Counter()
+for steps, own_steps, fsrs in (([1.0, 10.0], False, True), ([1.0, 10.0], True, True), ([1440.0], True, True), ([4320.0], True, True),
+                               ([], False, True), ([1.0, 10.0], False, False), ([30.0, 1440.0], True, False)):
+    col = new_col()
+    col.set_config("fsrs", fsrs)
+    ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fsrsLearningSteps=not own_steps))
+    preset = col.decks.config_dict_for_deck_id(1)
+    preset["new"]["delays"] = preset["lapse"]["delays"] = steps
+    preset["new"]["perDay"] = 9999
+    col.decks.update_config(preset)
+    for lapse in (False, True):
+        for first in (CardAnswer.AGAIN, CardAnswer.HARD, CardAnswer.GOOD):
+            # every answer seen by the script: its state is used, however early or late the card is shown
+            for waited in (0, 0.5, 1, 1 + 1 / 24, 1 + 1.4, 1 + 5.6, 1 + 40.3):
+                cid = review_card(col, answers=((60, 3), (30, 3)), ivl=30) if lapse else add_card(col, 1, "x")
+                answer(col, cid, CardAnswer.AGAIN if lapse else first)
+                c = col.get_card(cid)
+                if c.type not in (1, 3):
+                    continue
+                delay = c.due - time.time() if c.queue == 1 else (c.due - col.sched.today) * DAY
+                wait(col, cid, delay * min(waited, 1) + max(waited - 1, 0) * DAY)
+                d = json.loads(col.get_card(cid).custom_data)
+                got, past = after_good(col, cid), int(time.time()) - d["t7"]
+                want = [fsrs7.step(w, (d["s7"], d["f7"], d["d7"]), max(t, 0) / DAY, 3) for t in (past - 1, past)]  # whole seconds
+                check(any(same(got, x) for x in want), f"valid state used: steps {steps}, own {own_steps}, lapse {lapse}, {first}, {waited}: {got} {want}")
+                seen["valid", c.queue] += 1
+            # an answer the script didn't see: only Anki's own memory knows it
+            for gap in (3, 30):
+                for later in (0, 60, 600, DAY, 6 * DAY):
+                    cid = review_card(col, answers=((60, 3), (30, 3)), ivl=30) if lapse else add_card(col, 1, "x")
+                    answer(col, cid, CardAnswer.GOOD)
+                    wait(col, cid, gap * DAY)
+                    c = col.get_card(cid)
+                    if not lapse and c.type != 1:
+                        break  # already a review card
+                    plain_answer(col, cid, CardAnswer.AGAIN if lapse else first)
+                    c = col.get_card(cid)
+                    if c.type not in (1, 3):
+                        break
+                    wait(col, cid, later)
+                    for _ in range(5):  # both within the same second
+                        old, fresh = after_good(col, cid), after_good(col, cid, None)
+                        if old == fresh:
+                            break
+                    check(old == fresh, f"outdated state used: steps {steps}, lapse {lapse}, {first}, {gap} days, {later} s: {old} {fresh}")
+                    # and never the 136 years of an unsigned number below zero
+                    good = normal_of(run_script(col, cid).good)
+                    check(good.WhichOneof("kind") != "review" or good.review.scheduled_days < 60, f"interval after a missed answer: {good}")
+                    seen["outdated", c.queue] += 1
+check(min(seen[k, q] for k in ("valid", "outdated") for q in (1, 3)) > 10, f"all kinds were there: {seen}")
+print("answers the script didn't see OK", dict(seen))
 
 # ------------------------------------------------------------------ the first settings come from Deck Options
 for fsrs in (True, False):

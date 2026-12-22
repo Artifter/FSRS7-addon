@@ -39,7 +39,7 @@ def check(cond, msg):
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     PORT = s.getsockname()[1]
-USERS = [f"user{i}" for i in range(14)]
+USERS = [f"user{i}" for i in range(15)]
 server = subprocess.Popen(
     [sys.executable, "-m", "anki.syncserver"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     env=dict(os.environ, SYNC_BASE=tempfile.mkdtemp(), SYNC_HOST="127.0.0.1", SYNC_PORT=str(PORT),
@@ -361,6 +361,24 @@ try:
         f.write("{broken")
     pc.start()
     check(pc.on() and pc.quiet() and json.load(open(pc.addon._record_path()))["enabled"], "unreadable copy replaced")
+
+    # ---- an update with a new script: every device gets it, nothing else changes
+    pc, phone = household(next(users))
+    ops, version = pc.ops, lambda d: int(d.col.get_config("cardStateCustomizer").split(pc.ops.VERSION_LINE)[1].split()[0])
+    pc.col.set_config("cardStateCustomizer", pc.col.get_config("cardStateCustomizer").replace(
+        f"{ops.VERSION_LINE}{ops.SCRIPT_VERSION}\n", f"{ops.VERSION_LINE}{ops.SCRIPT_VERSION - 1}\n// older code\n"))
+    pc.col.set_config("fsrs7SyncConfig", dict(pc.col.get_config("fsrs7SyncConfig"), scriptVersion=ops.SCRIPT_VERSION - 1))
+    pc.addon.remember_settings()
+    Device.sync(pc)
+    phone.sync()
+    check(version(phone) == ops.SCRIPT_VERSION - 1, "before the update")
+    pc.start()
+    pc.sync()
+    phone.sync()
+    for d in (pc, phone):
+        check(version(d) == ops.SCRIPT_VERSION and "// older code" not in d.col.get_config("cardStateCustomizer") and d.retention() == 0.8, "after it")
+    check(pc.quiet(), "without questions")
+    print("a new script reaches every device")
 finally:
     server.terminate()
 print(f"SYNC SETTINGS OK ({checks} checks)")

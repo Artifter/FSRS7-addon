@@ -67,6 +67,12 @@ past its previous value, so an answer from a device that hasn't synced yet alway
 wins. **Move my cards**, **Repair** and **Remove** save normally and can be
 undone, so sync your other devices before using them.
 
+A phone has only the script, so it can meet a card whose last answer was given where
+the script doesn't run (an app without custom scheduling). The script compares `t7` with the time of the
+last answer as Anki sees it and, if `t7` is more than two days older, starts from
+Anki's memory state instead. A missed answer less than two days after the stored one
+goes unnoticed until a computer with the add-on syncs.
+
 ## Moving cards to FSRS-7 dates (reschedule)
 Every review card gets the interval FSRS-7 would have chosen at its last answer, and
 is due that many days after it, as with FSRS Helper or Anki's *Reschedule cards on
@@ -140,7 +146,7 @@ random 20,000.
 
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.3.1`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.3.2`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;
