@@ -1,4 +1,4 @@
-"""Random clicks and keys in the Settings and "Move my cards" windows, with calculations
+"""Random clicks and keys in the Settings, "Move my cards" and "My progress" windows, with calculations
 that end at random moments. No error may appear, what the window shows must stay valid
 settings, and nothing may be written before Save.
 
@@ -45,7 +45,7 @@ spec = importlib.util.spec_from_file_location("fsrs7_sync", os.path.join(ADDON, 
 addon = sys.modules["fsrs7_sync"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(addon)
 ops = addon.ops
-windows = [sys.modules["fsrs7_sync." + m] for m in ("settings_dialog", "charts", "move_dialog")]
+windows = [sys.modules["fsrs7_sync." + m] for m in ("settings_dialog", "charts", "move_dialog", "progress_window")]
 done, rng = collections.Counter(), random.Random()
 
 
@@ -144,7 +144,7 @@ def poke(window):
             if rng.random() < 0.3:
                 app.processEvents()
     elif what == "button":
-        buttons = [b for b in visible(window, Q.QPushButton) if b.text().replace("&", "") not in ("Save", "Cancel", "Move cards")]
+        buttons = [b for b in visible(window, Q.QPushButton) if b.text().replace("&", "") not in ("Save", "Cancel", "Move cards", "Close")]
         if buttons:
             rng.choice(buttons).click()
     elif what == "tab" and (tabs := window.findChild(Q.QTabWidget)):
@@ -162,13 +162,22 @@ def poke(window):
         tables[0].setCurrentCell(rng.randrange(-1, tables[0].rowCount()), 0)
     elif what == "size":
         window.resize(rng.randint(200, 1300), rng.randint(200, 900))
-    elif what == "hover" and hasattr(window, "comparison") and window.comparison.plot.isVisible():
-        plot = window.comparison.plot
+    elif what == "hover" and (plot := getattr(window, "comparison", window)) and (plot := getattr(plot, "plot", None)) and plot.isVisible():
         QTest.mouseMove(plot, Q.QPoint(rng.randint(0, plot.width() - 1), rng.randint(0, plot.height() - 1)))
         plot.grab()
     elif what == "params" and hasattr(window, "params") and window.params.isVisible() and rng.random() < 0.3:
         window.params.setPlainText(rng.choice(["", "1, 2", "x", json.dumps(ops.DEFAULT_CONFIG["params"])]))
     done[what] += 1
+
+
+def squeezed(window):
+    """Texts without enough room, and parts of the window that lie on top of each other."""
+    app.processEvents()
+    parts = [w for w in visible(window, Q.QLabel) + visible(window, sys.modules["fsrs7_sync.charts"].Plot) if not w.isWindow()]  # a tooltip may
+    out = [w.text()[:60] for w in parts if isinstance(w, Q.QLabel) and w.height() < (
+        w.heightForWidth(w.width()) if w.wordWrap() else w.fontMetrics().height())]
+    boxes = [(Q.QRect(w.mapTo(window, Q.QPoint(0, 0)), w.size()), w) for w in parts]
+    return out + [f"{a} over {b}" for i, (r, a) in enumerate(boxes) for q, b in boxes[:i] if r.intersects(q)]
 
 
 def background():
@@ -193,6 +202,7 @@ def settings_window():
         poke(d)
         background()
         app.processEvents()
+        assert not squeezed(d), (d.size(), squeezed(d))
         assert d.isVisible(), "only Save and Cancel close it"
         assert not hidden, hidden[0]
         try:
@@ -232,6 +242,7 @@ def move_window():
         background()
         app.processEvents()
         assert not hidden, hidden[0]
+        assert not squeezed(d), (d.size(), squeezed(d))
     if not d.go.isEnabled() or rng.random() < 0.3:
         d.reject()
         return d.deleteLater()
@@ -241,6 +252,25 @@ def move_window():
     addon.rebuild(reschedule=True, keep_manual=keep, within=deck)
     assert f"overdue: {shown[1]:,} (before: {shown[0]:,})" in said[-1], (shown, said[-1])
     done["moved"] += 1
+
+
+def progress_window():
+    before = mw.col.get_config(ops.CONFIG_KEY, None), mw.col.db.all(DATES)
+    d = addon.ProgressDialog(mw, addon.get_config())
+    d.show()
+    for _ in range(rng.randint(1, 15)):
+        poke(d)
+        background()
+        app.processEvents()
+        assert not hidden, hidden[0]
+        assert not squeezed(d), (d.size(), squeezed(d))
+        assert d.isVisible() and "calculated" not in d.today.text(), d.today.text()
+    if d.result_:
+        assert d.result_.cards == 70 or addon.get_config()["onlyListedDecks"], d.result_.cards
+        done["progress"] += 1
+    assert before == (mw.col.get_config(ops.CONFIG_KEY, None), mw.col.db.all(DATES)), "it only reads"
+    d.reject()
+    d.deleteLater()
 
 
 failed, t0 = 0, time.time()
@@ -258,14 +288,17 @@ for seed in range(FIRST, FIRST + SEEDS):
         for _ in range(3):
             settings_window()
             move_window()
+            progress_window()
             app.sendPostedEvents(None, Q.QEvent.Type.DeferredDelete)
-            assert not mw.findChildren(addon.SettingsDialog) and not mw.findChildren(addon.RescheduleDialog), "closed windows are gone"
+            assert not mw.findChildren(addon.SettingsDialog) and not mw.findChildren(addon.RescheduleDialog) and not mw.findChildren(addon.ProgressDialog), "closed windows are gone"
             while later:  # what was still running ends after the window is closed
                 later.pop(0)()
             app.processEvents()
         assert not hidden, hidden[0]
     except Exception:
         failed += 1
+        for window in mw.findChildren(Q.QDialog):
+            window.deleteLater()  # else the next runs fail too
         print(f"--- seed {seed}\n{traceback.format_exc()[-1800:]}")
 print(f"{failed} of {SEEDS} runs failed; {dict(done)}; {time.time() - t0:.0f} s")
 if failed:

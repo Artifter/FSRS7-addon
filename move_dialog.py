@@ -10,6 +10,7 @@ from aqt.qt import (
 
 from . import collection_ops as ops
 from . import names
+from .charts import fit
 
 ALL = "All decks"
 ROWS = ["Due today, with overdue cards", "Due within 7 days", "Due within 30 days"]  # as ops.HORIZONS
@@ -84,13 +85,9 @@ class RescheduleDialog(QDialog):
         """(the chosen deck or None for all, whether dates set by hand are kept)"""
         return self.deck.currentText() if self.deck.currentIndex() > 0 else None, self.keep_manual.isChecked()
 
-    def fit(self):
-        """Qt doesn't leave enough height for text that wraps."""
-        self.setMinimumHeight(self.layout().totalHeightForWidth(max(self.width(), self.minimumWidth())))
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.fit()
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        fit(self)
 
     def calculate(self, cfg):
         shown = time.time()
@@ -116,6 +113,7 @@ class RescheduleDialog(QDialog):
             if not self.closed:  # moving is still possible: it says itself what is wrong
                 self.summary.setText(f"The effect couldn't be calculated: {err}")
                 self.go.setEnabled(True)
+                fit(self)
 
         QueryOp(parent=aqt.mw, op=lambda col: ops.planned_moves(col, cfg, progress),
                 success=ready).failure(failed).run_in_background()
@@ -136,4 +134,4 @@ class RescheduleDialog(QDialog):
                     f"and {out.cards - out.earlier - out.later:,} wouldn't change.")
         self.summary.setText(text)
         self.go.setEnabled(out.changed > 0)
-        self.fit()
+        fit(self)

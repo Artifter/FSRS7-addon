@@ -171,9 +171,22 @@ If you optimized, the parameters were trained on these same reviews, so this isn
 independent test. The text below the graphs says so, and also when only one version was
 optimized.
 
+## My progress
+Only reads as well: `knowledge.py` calculates and `progress_window.py` draws. It replays the
+review history of every studied card in the decks FSRS-7 is used for, with the current
+parameters.
+
+- **Expected and remembered:** for every answer except the first on a new card, the recall
+  predicted just before it, averaged, next to the share that wasn't Again. Same-day repeats
+  count. "Normal luck" is up to two standard deviations. The advice to optimize appears after
+  400 answers in 30 days that are at least 5 percentage points off.
+- **What you know:** the sum of every studied card's chance of recall, suspended cards
+  included. Earlier days are calculated for the cards that exist now. With more than 20,000
+  cards the graph uses a part of them, scaled to end at the exact number.
+
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.5.0`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.6.0`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;
@@ -186,6 +199,7 @@ python tests/test_history.py .         # review-log rules
 python tests/test_log_snapshot.py .    # noticing edited histories
 node   tests/test_script.js .          # the scheduler script on its own
 python tests/test_comparison.py .      # FSRS-6 side against Anki's own, and the averages
+python tests/test_knowledge.py .       # the numbers of My progress, counted again the slow way
 python tests/test_e2e.py .             # real Anki backend, install to removal
 python tests/test_sync_conflict.py .   # two devices and Anki's sync server
 python tests/replay_check.py . DATA    # replay review logs, check every decision

@@ -2,7 +2,7 @@
 FSRS-7 Sync, answers cards in the real reviewer, writes results to $FSRS7_DRIVER_OUT."""
 import json, os, sys, time, traceback
 from aqt import mw, gui_hooks
-from aqt.qt import QTabWidget, QTimer
+from aqt.qt import QApplication, QTabWidget, QTimer
 
 OUT = os.environ["FSRS7_DRIVER_OUT"]
 R = {"log": [], "fail": []}
@@ -336,9 +336,32 @@ def compare():
             cards.on_reviews = calculate
             check(stopped == [True] and tab2.result is None, "closing the window stops the calculation")
             check((mw.col.mod, mw.col.undo_status().last_step) == before, "comparing changes nothing")
-            move_window()
+            progress_window()
         step(closed, 2500)
     step(drawn, 2000)
+
+
+def progress_window():
+    """My progress, opened from the menu: today's real answers and what is known."""
+    before = mw.col.mod, mw.col.undo_status().last_step
+    menu = next(a.menu() for a in mw.form.menuTools.actions() if a.text() == "FSRS-7 Sync")
+    entry = next(a for a in menu.actions() if a.text() == "My progress…")
+
+    def look():
+        d = QApplication.activeModalWidget()
+        r = d.result_
+        given = mw.col.db.scalar("select count() from revlog where ease > 0 and id > ?", (mw.col.sched.day_cutoff - 86400) * 1000)
+        check(r and r.answers[1][0] + r.new == given > 3, f"today's answers: {r and r.answers[1]} and {r and r.new} new of {given}: {d.today.text()}")
+        cards = mw.col.db.list("select id from cards where type != 0")
+        recall = sum(ops.card_fsrs7_info(mw.col, mw.col.get_card(c))["retrievability"] for c in cards)
+        check(r.cards == len(cards) and abs(r.known - recall) < 0.02, f"known: {r.known} of {r.cards}, one by one {recall}")
+        check(d.plot.graph is not None and d.today.height() >= d.today.heightForWidth(d.today.width()), "graph and text have room")
+        if os.environ.get("SHOTS"):
+            d.grab().save(os.path.join(os.environ["SHOTS"], "progress.png"))
+        d.reject()
+        step(lambda: (check((mw.col.mod, mw.col.undo_status().last_step) == before, "looking changes nothing"), move_window()), 500)
+    step(look, 2000)  # the window waits for the user
+    entry.trigger()
 
 
 def move_window():

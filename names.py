@@ -2,6 +2,7 @@
 SETTINGS = "Settings"
 ADAPT = "Adapt FSRS-7 to my memory (optimize)"
 MOVE = "Move my cards to FSRS-7 dates (reschedule)"
+PROGRESS = "My progress"
 CHECK = "Check my cards"
 SWITCH_ON = "Switch FSRS-7 on"
 SWITCH_OFF = "Switch FSRS-7 off for now"

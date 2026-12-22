@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import aqt
 from aqt.operations import QueryOp
 from aqt.qt import (
-    QCheckBox, QColor, QComboBox, QFont, QHBoxLayout, QHeaderView, QLabel, QPainter, QPalette, QPen, QPointF,
+    QCheckBox, QColor, QComboBox, QFont, QFontMetricsF, QHBoxLayout, QHeaderView, QLabel, QPainter, QPalette, QPen, QPointF,
     QRectF, QStackedWidget, Qt, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 from aqt.theme import theme_manager
@@ -172,6 +172,11 @@ def nice_scale(most):
         step *= 10
 
 
+def fit(widget):
+    """Qt doesn't leave enough height for text that wraps: ask for it."""
+    widget.setMinimumHeight(max(0, widget.layout().totalHeightForWidth(max(widget.width(), widget.minimumWidth()))))
+
+
 # ---------------------------------------------------------------- drawing
 
 class Plot(QWidget):
@@ -191,9 +196,22 @@ class Plot(QWidget):
         self.graph, self.message, self.at = None, text, None
         self.update()
 
+    def small(self):
+        font = QFont(self.font())
+        font.setPointSizeF(max(7.0, font.pointSizeF() * 0.85))
+        return font
+
+    def left(self):
+        """Room for the numbers of the axis, also long ones like 200,000."""
+        wide = QFontMetricsF(self.small()).horizontalAdvance
+        return max(self.LEFT, max((wide(self.graph.form(y)) for y in self.graph.steps), default=0) + 10)
+
     def area(self):
-        right = self.RIGHT + (36 if self.graph and self.graph.ends else 0)
-        return QRectF(self.LEFT, self.TOP, max(1, self.width() - self.LEFT - right),
+        g, right = self.graph, self.RIGHT
+        if g.ends:
+            wide = QFontMetricsF(self.small()).horizontalAdvance
+            right += max(36, max(wide(g.form(s.values[-1])) for s in g.series) - 9)
+        return QRectF(self.left(), self.TOP, max(1, self.width() - self.left() - right),
                       max(1, self.height() - self.TOP - self.BOTTOM))
 
     def px(self, x):
@@ -214,9 +232,7 @@ class Plot(QWidget):
         soft, grid = QColor(ink), QColor(ink)
         soft.setAlphaF(0.65)
         grid.setAlphaF(0.12)
-        small = QFont(self.font())
-        small.setPointSizeF(max(7.0, small.pointSizeF() * 0.85))
-        p.setFont(small)
+        p.setFont(self.small())
         g = self.graph
         if g is None:
             p.setPen(soft)
@@ -227,7 +243,7 @@ class Plot(QWidget):
             p.setPen(QPen(grid, 1))
             p.drawLine(QPointF(a.left(), self.py(y)), QPointF(a.right(), self.py(y)))
             p.setPen(soft)
-            p.drawText(QRectF(0, self.py(y) - high / 2, self.LEFT - 8, high),
+            p.drawText(QRectF(0, self.py(y) - high / 2, a.left() - 8, high),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, g.form(y))
         end = -1e9
         for x, name in g.ticks:  # leave out what doesn't fit
@@ -271,7 +287,7 @@ class Plot(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
 
     def draw_legend(self, p, ink, surface, high):
-        x = float(self.LEFT)
+        x = self.area().left()
         for s in self.graph.series:
             y = 10.0
             if s.dots:
@@ -350,6 +366,10 @@ class ComparisonTab(QWidget):
         self.kind.currentIndexChanged.connect(lambda _: self.draw())
         self.numbers.toggled.connect(lambda _: self.draw())
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        fit(self)
+
     def refresh(self):
         """Called when the tab is opened: the settings may have changed."""
         try:
@@ -415,6 +435,7 @@ class ComparisonTab(QWidget):
         self.plot.show_graph(graph)
         self.fill_table(graph)
         self.stack.setCurrentIndex(int(self.numbers.isChecked()))
+        fit(self)
 
     def fill_table(self, g):
         self.table.setColumnCount(1 + len(g.series))

@@ -128,10 +128,16 @@ def _tab(*rows):
     return page
 
 
-def _note(text):
-    label = QLabel(text)
-    label.setWordWrap(True)
-    return label
+class _Note(QLabel):
+    """Text that wraps. A form sometimes keeps the height from before it got narrower."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.setWordWrap(True)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setMinimumHeight(max(0, self.heightForWidth(self.width())))
 
 
 class OptimizePanel(QWidget):
@@ -145,7 +151,7 @@ class OptimizePanel(QWidget):
         self.button.setAutoDefault(False)
         self.button.clicked.connect(lambda _=False: self.stop("Stopped. Nothing was changed.") if self.running
                                     else self.start())
-        self.bar, self.status = QProgressBar(), _note("")
+        self.bar, self.status = QProgressBar(), _Note("")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.bar.setVisible(False)
         self.status.setVisible(False)
@@ -291,21 +297,21 @@ class SettingsDialog(QDialog):
         lay.addLayout(row)
         lay.addWidget(self.table)
         lay.addLayout(buttons)
-        lay.addWidget(_note("Settings also apply to subdecks. Empty a field to go back to the value of all decks. "
+        lay.addWidget(_Note("Settings also apply to subdecks. Empty a field to go back to the value of all decks. "
                             "To give a deck its own parameters, choose it in the Optimizer tab."))
 
         tabs = QTabWidget()
         tabs.addTab(_tab(
             self.enabled, ("Desired retention:", self.retention), ("Maximum interval:", self.max_interval),
             self.fuzz, self.steps, ("Shortest learning delay:", self.min_secs),
-            self.label, self.details, _note("These replace the retention, maximum interval and learning steps in Deck Options. "
+            self.label, self.details, _Note("These replace the retention, maximum interval and learning steps in Deck Options. "
                   "They sync to your other devices."),
         ), "General")
         tabs.addTab(decks, "Decks")
         tabs.addTab(_tab(
             self.optimize, self.penalties, ("Reviews to use at most:", self.max_reviews),
             ("Passes over the data at most:", self.epochs),
-            _note("The 34 FSRS-7 parameters for all decks. Optimizing fills these in."),
+            _Note("The 34 FSRS-7 parameters for all decks. Optimizing fills these in."),
             self.params, defaults,
         ), "Optimizer")
         self.comparison = ComparisonTab(self.value)

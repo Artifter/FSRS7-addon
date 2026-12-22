@@ -55,6 +55,7 @@ STEPS = [
     ("optimize, cancelled", lambda: optimize(True, real.Cancelled())),
     ("rebuild", addon.run_rebuild),
     ("reschedule", addon.run_reschedule),
+    ("progress", addon.run_progress),
     ("check", addon.run_check),
     ("remove", addon.on_remove),
 ]

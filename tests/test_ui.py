@@ -79,7 +79,7 @@ ops = addon.ops
 # menu and hooks are registered
 menu = mw.form.menuTools.actions()[-1].menu()
 labels = [a.text() for a in menu.actions() if a.text()]
-assert labels == ["Settings…", "Adapt FSRS-7 to my memory (optimize)…", "Move my cards to FSRS-7 dates (reschedule)…", "Check my cards",
+assert labels == ["Settings…", "Adapt FSRS-7 to my memory (optimize)…", "Move my cards to FSRS-7 dates (reschedule)…", "My progress…", "Check my cards",
                   "Switch FSRS-7 on", "Remove FSRS-7 completely…", "Repair FSRS-7 data…"], labels
 for hook, fn in [
     (gui_hooks.addons_dialog_will_delete_addons, addon.on_addons_will_delete),
@@ -680,6 +680,36 @@ def user(decks=1, cards=0, reviews=0, kind=0, factor=2500, fsrs=True, presets=Fa
     return other
 
 
+from aqt import qt as Q  # noqa: E402
+window = sys.modules["fsrs7_sync.progress_window"]
+window.QueryOp = SyncQuery
+
+
+def progress_of(who, cfg):
+    """My progress: the window for this user, at a small and a normal size."""
+    state = col.mod, col.db.all("select * from cards")
+    p = addon.ProgressDialog(None, cfg)
+    r = p.result_
+    assert r is not None and "calculated" not in p.today.text(), (who, p.today.text())
+    p.show()
+    for size in ((480, 300), (600, 560), (1300, 900)):
+        p.resize(*size)
+        app.processEvents()
+        assert not p.grab().isNull() and p.today.height() >= p.today.heightForWidth(p.today.width()), who
+    studied = col.db.scalar("select count(distinct cid) from revlog")
+    assert (r.cards < studied if cfg["onlyListedDecks"] else r.cards == studied) and 0 <= r.known <= r.cards, (who, r.cards, studied)
+    assert (p.plot.graph is not None) == (r.cards > 0 and len(r.days) > 2) and ("studied" in p.known.text()), who
+    assert [c.text() for c in p.numbers[30]][0] == f"{r.answers[30][0]:,}" and p.advice.isVisible() == bool(p.advice.text())
+    if p.plot.graph:
+        for x in (0, 60, 300, p.plot.width() - 1):  # the tooltip anywhere
+            p.plot.mouseMoveEvent(Q.QMouseEvent(Q.QEvent.Type.MouseMove, Q.QPointF(x, 50), Q.QPointF(x, 50), Q.Qt.MouseButton.NoButton,
+                                                Q.Qt.MouseButton.NoButton, Q.Qt.KeyboardModifier.NoModifier))
+            assert not p.plot.grab().isNull()
+    p.reject()
+    assert p.closed and state == (col.mod, col.db.all("select * from cards")), "it only reads"
+    p.deleteLater()
+
+
 mine = col, mw.col
 for who, someone, cfg, dots in (
         ("just installed Anki", user(), {}, False), ("new cards only", user(3, 30), {}, False), ("first day", user(1, 12, 1), {}, False),
@@ -688,6 +718,7 @@ for who, someone, cfg, dots in (
         ("only one listed deck", user(5, 300, 8), dict(onlyListedDecks=True, decks=[{"deck": "Deck <b>1</b> & more", "retention": 0.8}]), True),
         ("no deck listed", user(5, 100, 5), dict(onlyListedDecks=True), False), ("lost decks", user(4, 200, 8, gone=True), {}, True)):
     mw.col = col = someone  # SyncQuery reads col
+    progress_of(who, dict(ops.DEFAULT_CONFIG, **cfg))
     d = addon.SettingsDialog(None, dict(ops.DEFAULT_CONFIG, **cfg), [])
     d.resize(700, 540)
     tab = d.comparison
@@ -707,6 +738,50 @@ for who, someone, cfg, dots in (
     d.reject()
     someone.close()
 col, mw.col = mine
+# My progress in words
+def result(n=0, expected=None, right=None, luck=None, new=0, month=(0, None, None, None), **more):
+    return types.SimpleNamespace(**{**dict(answers={1: (n, expected, right, luck), 7: month, 30: month}, new=new, cards=820, known=640.4, days=[2, 1, 0],
+                                           known_then=[600.2, 620, 640.4], cards_then=[800, 810, 820], sampled=False), **more})
+for r, want in (
+        (result(), "No reviews yet today."), (result(new=1), "No reviews yet today, but 1 new card."),
+        (result(1, 0.9, 1.0, 0.3), "1 review today. FSRS-7 expected you to remember 90%, you remembered 100%. That fits: a difference like this is normal luck."),
+        (result(1200, 0.881, 0.879, 0.01, new=12), "1,200 reviews today and 12 new cards. FSRS-7 expected you to remember 88%, you remembered 88%. Just as expected."),
+        (result(300, 0.88, 0.95, 0.018), "300 reviews today. FSRS-7 expected you to remember 88%, you remembered 95%. Better than expected!"),
+        (result(300, 0.88, 0.8, 0.018), "300 reviews today. FSRS-7 expected you to remember 88%, you remembered 80%. Less than expected, but one hard day says little.")):
+    assert window.today(r) == want, window.today(r)
+assert window.known(result()) == "You would remember about 640 of the 820 cards you have studied (78%)."
+for before, want in ((600, " That's 40 more than 30 days ago."), (700, " That's 60 fewer than 30 days ago."), (640.1, " As many as 30 days ago.")):
+    assert window.known(result(days=[60, 30, 0], known_then=[1, before, 640.4])).endswith("(78%)." + want)
+assert window.known(result(cards=1, known=0.94)) == "You would remember about 1 of the 1 card you have studied (94%)."
+assert not window.advice(result()) and not window.advice(result(month=(399, 0.8, 0.9, 0.01))) and not window.advice(result(month=(5000, 0.8, 0.84, 0.01)))
+assert not window.advice(result(month=(400, 0.8, 0.86, 0.04))) and "clearly more than" in window.advice(result(month=(500, 0.8, 0.86, 0.01)))
+assert "clearly less than" in window.advice(result(month=(500, 0.86, 0.8, 0.01))) and addon.names.ADAPT in window.advice(result(month=(500, 0.86, 0.8, 0.01)))
+assert window.known_graph(result(days=[1, 0], known_then=[1, 2], cards_then=[1, 2])) is None
+for days in ([2, 1, 0], [5, 4, 3, 2, 1, 0], [6, 5, 4, 3, 2, 1, 0], list(range(30, -1, -1)), list(range(90, -1, -3))):
+    for size in (1, 12, 999, 123456, 2000000):
+        g = window.known_graph(result(days=days, known_then=[size * 0.8] * len(days), cards_then=[size] * len(days)))
+        assert len(g.x) == len(g.heads) == len(days) == len(g.series[0].values) and g.ticks[-1] == (0, "now") and len(g.ticks) > 1, days
+        assert all(g.x[0] <= x <= 0 for x, _ in g.ticks) and g.high >= size and g.heads[-1].startswith("now · ") and g.heads[-2].startswith("1 day ago" if days[-2] == 1 else "3 days ago")
+# closed while it still calculates, and an error
+waiting = []
+class Waits(SyncQuery):
+    def run_in_background(self, **k):
+        waiting.append(self)
+window.QueryOp = Waits
+p = addon.ProgressDialog(None, dict(ops.DEFAULT_CONFIG))
+p.reject()
+waiting[0].ok("not shown")
+waiting[0].err(ValueError("x"))
+assert p.today.text() == "Reading your reviews…"
+try:
+    waiting[0].op(col)
+    raise AssertionError("closing the window stops it")
+except RuntimeError:
+    pass
+p = addon.ProgressDialog(None, dict(ops.DEFAULT_CONFIG))
+waiting[1].err(ValueError("the reason"))
+assert p.today.text() == "This couldn't be calculated: the reason"
+window.QueryOp = SyncQuery
 if len(sys.argv) > 2:  # screenshots
     d = addon.SettingsDialog(None, dict(full, onlyListedDecks=False), names)
     tabs = d.findChild(settings_module.QTabWidget)

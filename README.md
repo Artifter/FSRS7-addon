@@ -62,6 +62,9 @@ predicted, and how many cards would come due over the next 30 days. It changes n
   long-term stability (L) and short-term stability (S). **Tools › FSRS-7 Sync › Check my cards**
   compares every card with its review history and explains why cards are due. The top line
   of that menu says whether FSRS-7 scheduled your last answer.
+- **How is it going?** **Tools › FSRS-7 Sync › My progress…** shows what FSRS-7 expected you
+  to remember today and what you really remembered, and how many of your cards you know
+  right now, with a graph of the last 90 days.
 - **Many cards at once, even at night?** New cards studied together come back together,
   after minutes or hours. They can wait until morning. If you prefer the learning steps
   from Deck Options, switch off *Let FSRS-7 choose learning and relearning delays*.

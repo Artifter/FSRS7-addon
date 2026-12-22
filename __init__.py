@@ -21,6 +21,7 @@ from aqt.qt import (
 from . import collection_ops as ops
 from . import helper_compat, log_snapshot, names, optimizer, settings_record, training
 from .move_dialog import RescheduleDialog
+from .progress_window import ProgressDialog
 from .settings_dialog import SettingsDialog
 
 ADDON_MODULE = __name__
@@ -265,6 +266,12 @@ def run_check():
     QueryOp(parent=mw, op=lambda col: ops.check_collection(col, progress),
             success=lambda out: utils.showText(check_report(out), parent=mw, title="FSRS-7 check", copyBtn=True)
             ).failure(failed).with_progress("Checking your cards…").run_in_background()
+
+
+def run_progress():
+    d = ProgressDialog(mw, get_config())
+    d.exec()
+    d.deleteLater()
 
 
 # ---------------------------------------------------------------- pause / remove
@@ -840,6 +847,7 @@ def setup_menu():
         (names.SETTINGS + "…", on_settings, "Desired retention, single decks, and FSRS-6 and FSRS-7 compared in graphs"),
         (names.ADAPT + "…", on_optimize, "FSRS-7 learns from your reviews. Once a month is enough. Due dates stay."),
         (names.MOVE + "…", run_reschedule, "Your existing cards get the dates FSRS-7 would choose. Shows the effect first. Can be undone."),
+        (names.PROGRESS + "…", run_progress, "What you remembered today, what FSRS-7 expected, and how many cards you know. Changes nothing."),
         (names.CHECK, run_check, "Is everything right, and why are these cards due? Changes nothing."),
         (None, None, None),
         (names.SWITCH_ON, on_switch, "Everything is kept while FSRS-7 is off"),
