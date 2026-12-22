@@ -35,9 +35,10 @@ It is also more accurate. Prediction error (log loss, lower is better) for about
    cards to FSRS-7 dates.
 4. Sync again.
 
-Set your **desired retention** and **maximum interval** in the add-on's
-**Settings…**. Single decks can have their own values, for example a shorter
-maximum before an exam.
+The add-on starts with the **desired retention** and **maximum interval** from your
+Deck Options. From then on, change them in the add-on's **Settings…**, and use
+*Reschedule all cards* to apply a change to existing cards. Single decks can have
+their own values, for example a shorter maximum before an exam.
 
 ## Good to know
 - **Most interval options in Deck Options stop applying:** desired retention,
@@ -47,8 +48,12 @@ maximum before an exam.
   back to FSRS-6 dates. If that happens, repeat step 3.
 - **Anki's own statistics still show FSRS-6.** For FSRS-7 values, right-click a
   card and choose **FSRS-7 card info**, or add the FSRS-7 columns in the browser.
-- **Is it working?** The top line of the Tools › FSRS-7 Sync menu says whether FSRS-7
-  scheduled your last answer. If it should have but didn't, you get a message.
+- **Is it working?** **Tools › FSRS-7 Sync › Check my cards** compares every card with
+  its review history and explains why cards are due. The top line of that menu says
+  whether FSRS-7 scheduled your last answer.
+- **Many cards at once, even at night?** New cards studied together come back together,
+  after minutes or hours. They can wait until morning. If you prefer the learning steps
+  from Deck Options, switch off *Let FSRS-7 choose learning and relearning delays*.
 - **FSRS Helper works alongside it.** Install this add-on on every computer that
   has FSRS Helper, or Helper will put cards back on FSRS-6 dates.
 - **After changing settings, sync your phone before you study on it.** Otherwise Anki

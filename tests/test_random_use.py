@@ -316,6 +316,8 @@ class World:
             off = max(abs(a - b) / b for a, b in zip(found[0], want))
             assert off < 0.01, f"card {cid}: {found} instead of {want}\n{h}\nrows {self.col.db.all('select id, ease, ivl, factor, type from revlog where cid = ? order by id', cid)}"
             done["states compared"] += 1
+        out = ops.check_collection(self.col)
+        assert not (out.problems or out.wrong or out.missing), f"Check my cards: {out}"
 
 
 ACTIONS = (["study"] * 24 + ["undo"] * 4 + ["change_settings"] * 4 + ["rename_deck"] * 2 + ["card_action"] * 4

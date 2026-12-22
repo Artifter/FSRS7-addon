@@ -394,6 +394,21 @@ assert mods == dict(col.db.all("select id, mod from cards where id not in (?, ?)
 col.db.execute("update revlog set ease = 3 where id = ?", row)
 save_in_settings(params=list(ops.DEFAULT_CONFIG["params"]))
 
+# Check my cards
+reports = []
+addon.utils = types.SimpleNamespace(showText=lambda text, **k: reports.append(text), **{
+    k: getattr(addon.utils, k) for k in ("askUser", "showInfo", "showWarning", "tooltip")})
+addon.recompute_all_states()
+addon.run_check()
+assert "Everything is right." in reports[-1] and "PROBLEMS" not in reports[-1] and "Exam: 2 reviews" in reports[-1], reports[-1]
+broken = col.get_card(card2)
+kept, broken.custom_data = broken.custom_data, ""
+col.update_card(broken)
+addon.run_check()
+assert reports[-1].startswith("PROBLEMS\n1 cards have no FSRS-7 state yet."), reports[-1]
+broken.custom_data = kept
+col.update_card(broken)
+
 # Reschedule all cards: the dialog, the result, one undo step
 RealReschedule = addon.RescheduleDialog
 addon.RescheduleDialog = lambda parent: types.SimpleNamespace(
@@ -523,11 +538,16 @@ assert not ops.installed_in_collection(col), "Pause still works"
 col.set_config(ops.CONFIG_KEY, dict(config, scriptVersion=ops.SCRIPT_VERSION))
 addon.SettingsDialog = real_dialog
 
-# the first Rebuild also switches the scheduler on
+# the first Rebuild also switches the scheduler on, and starts from Deck Options
+preset = col.decks.config_dict_for_deck_id(1)
+preset["desiredRetention"] = 0.85
+col.set_config("fsrs", True)
+col.decks.update_config(preset)
+assert ops.get_config(col)["retention"] == addon.get_config()["retention"] != 0.85, "settings you have stay as they are"
 col.remove_config(ops.CONFIG_KEY)
 addon.askUser = lambda *a, **k: True
 addon.run_rebuild()
-assert ops.installed_in_collection(col) and ops.get_config(col)["enabled"]
+assert ops.installed_in_collection(col) and ops.get_config(col)["enabled"] and ops.get_config(col)["retention"] == 0.85
 
 # after the add-on's folder is deleted, nothing creates it again
 real_folder = mw.addonManager.addonsFolder

@@ -46,7 +46,7 @@ if not result.get("done"):
     print(result, run.stdout[-1500:], run.stderr[-3000:], crash_log.read_text()[-3000:] if crash_log.exists() else "")
     sys.exit(f"Anki crashed (exit code {run.returncode}) during: {result.get('current', 'startup')}")
 steps = dict(result["steps"])
-assert len(steps) == 8 and all(steps.values()), f"every operation ended with the progress window open: {steps}"
+assert len(steps) == 9 and all(steps.values()), f"every operation ended with the progress window open: {steps}"
 said = [step for step, _ in result["messages"]]
 for step in ("optimize, better", "optimize, not better", "optimize, error", "rebuild", "reschedule", "restore memory states", "remove"):
     assert step in said, (step, result["messages"])

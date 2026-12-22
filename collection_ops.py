@@ -75,6 +75,24 @@ def get_config(col):
     return cfg
 
 
+def first_config(col):
+    """Settings to start with: Deck Options' desired retention and maximum interval,
+    from the preset most cards use, so that switching to FSRS-7 doesn't change how
+    often cards come back. With FSRS off, Anki has no retention to take over."""
+    cfg, cards = get_config(col), {}
+    for did, n in col.db.all("select (case when odid then odid else did end), count() from cards group by 1"):
+        preset = col.decks.config_dict_for_deck_id(did)
+        key = (preset.get("desiredRetention"), preset.get("rev", {}).get("maxIvl"))
+        cards[key] = cards.get(key, 0) + n
+    if cards:
+        retention, longest = max(cards, key=cards.get)
+        if fsrs_enabled(col) and _num(retention):
+            cfg["retention"] = round(min(max(retention, 0.5), 0.99), 4)
+        if _num(longest):
+            cfg["maxInterval"] = int(min(max(longest, 1), 36500))
+    return cfg
+
+
 def _num(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
@@ -373,15 +391,18 @@ def read_histories(col):
     return history.card_histories(rows, _ignore_before(col))
 
 
-def fuzz_days(ivl, seed):
-    """Same fuzz ranges as the scheduler script."""
+def fuzz_range(ivl):
+    """(shortest, longest) whole days for an interval; as in the scheduler script."""
     if ivl < 2.5:
-        return max(1, round(ivl))
+        return max(1, round(ivl)), max(1, round(ivl))
     delta = 1.0
     for lo, hi, f in ((2.5, 7, 0.15), (7, 20, 0.1), (20, float("inf"), 0.05)):
         delta += f * max(min(ivl, hi) - lo, 0)
-    lo, hi = max(2, round(ivl - delta)), round(ivl + delta)
-    return random.Random(seed).randint(lo, hi)
+    return max(2, round(ivl - delta)), round(ivl + delta)
+
+
+def fuzz_days(ivl, seed):
+    return random.Random(seed).randint(*fuzz_range(ivl))
 
 
 # ---------------------------------------------------------------- rebuild
@@ -465,6 +486,62 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None)
     if changed:
         col.update_cards(list(changed.values()))
     out.changes = col.merge_undo_entries(undo)
+    return out
+
+
+# ---------------------------------------------------------------- check
+
+def check_collection(col, progress=None):
+    """Compare every card with its review history and explain what is due (read only).
+
+    Returns: problems [text], cards (compared), wrong (of those, how many would come
+    back at a clearly different time), decks {name: learning, reviews, recall (sum over
+    them), early (reviews due before FSRS-7 would show them), retention, anki_retention}."""
+    cfg, now = get_config(col), time.time()
+    today, cutoff = col.sched.today, col.sched.day_cutoff
+    out = SimpleNamespace(problems=[], cards=0, wrong=0, missing=0, decks={}, enabled=cfg["enabled"])
+    problem = validate(cfg)
+    if problem:
+        out.problems.append(f"The settings can't be used: {problem}")
+        return out
+    if cfg["enabled"] and build_block(cfg) not in (col.get_config(SCRIPT_KEY, "") or ""):
+        out.problems.append("The scheduler in your collection doesn't match the settings. "
+                            "Open Settings and save them again.")
+    if other_scheduling_code(col):
+        out.problems.append("Other code in the custom scheduling field overrides FSRS-7's intervals.")
+    names = {d.id: d.name for d in col.decks.all_names_and_ids()}
+    hists, anki_retention = read_histories(col), {}
+    for n, cid in enumerate(col.db.list("select id from cards where type != 0")):
+        if progress and n % 200 == 0:
+            progress(n, len(hists))
+        card, h = col.get_card(cid), hists.get(cid)
+        home = card.odid or card.did
+        name = names.get(home, "")
+        deck = settings_for(cfg, name)
+        if h is None or not deck.covered:
+            continue
+        found, last = card_state(card), h["revs"][-1][0] / 1000
+        st = history.replay(fsrs7, deck.params, h)
+        ivl = fsrs7.interval(deck.params, st, deck.retention)
+        out.cards += 1
+        if found is None:
+            out.missing += 1
+        elif h["complete"]:
+            stored = fsrs7.interval(deck.params, found[0], deck.retention)
+            out.wrong += abs(stored - ivl) > max(0.5, 0.15 * ivl)
+        learning = (card.queue == 1 and card.due <= now) or (card.queue == 3 and card.due <= today)
+        review = card.queue == 2 and card.due <= today
+        if not learning and not review:
+            continue
+        if home not in anki_retention:
+            anki_retention[home] = col.decks.config_dict_for_deck_id(home).get("desiredRetention")
+        d = out.decks.setdefault(name, SimpleNamespace(
+            learning=0, reviews=0, recall=0.0, early=0, retention=deck.retention, anki_retention=anki_retention[home]))
+        d.learning += learning
+        d.reviews += review
+        d.recall += fsrs7.retrievability(deck.params, max(0.0, (now - last) / 86400), found[0] if found else st)
+        shortest = min(fuzz_range(ivl)[0], deck.max_interval)
+        d.early += review and today - max(0, int((cutoff - last) // 86400)) + shortest > today
     return out
 
 

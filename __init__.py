@@ -51,6 +51,9 @@ def addon_id():
 
 
 def get_config():
+    """The settings; before the first time they are saved, what they should start with."""
+    if "retention" not in (mw.col.get_config(ops.CONFIG_KEY, None) or {}):
+        return ops.first_config(mw.col)
     return ops.get_config(mw.col)
 
 
@@ -269,6 +272,55 @@ def rebuild(reschedule=False, keep_manual=False):
 
     CollectionOp(mw, lambda col: ops.rebuild_states(col, cfg, reschedule, keep_manual, progress)).success(
         done).failure(failed).run_in_background()
+
+
+def check_report(out):
+    """What ops.check_collection found, in words."""
+    lines = []
+    if out.missing:
+        out.problems.append(f"{out.missing:,} cards have no FSRS-7 state yet.")
+    if out.wrong:
+        out.problems.append(f"{out.wrong:,} cards have an FSRS-7 state that doesn't fit their review history.")
+    if out.missing or out.wrong:
+        out.problems.append("Rebuild memory states from history fixes that.")
+    if out.problems:
+        lines += ["PROBLEMS"] + out.problems
+    else:
+        lines += [f"Everything is right. {out.cards:,} cards were compared with their review history."]
+    if not out.enabled:
+        lines += ["", "FSRS-7 is off: Anki schedules your cards."]
+    lines += ["", "DUE NOW"] + ([] if out.decks else ["Nothing."])
+    early = 0
+    for name, d in sorted(out.decks.items()):
+        n = d.learning + d.reviews
+        early += d.early
+        lines.append(f"{name}: {d.reviews:,} reviews, {d.learning:,} learning. You would remember about "
+                     f"{d.recall / n:.0%} of them now (your target: {d.retention:.0%}).")
+        if d.anki_retention and abs(d.anki_retention - d.retention) > 0.001:
+            lines.append(f"    Deck Options say {d.anki_retention:.0%} desired retention, but FSRS-7 uses the "
+                         f"{d.retention:.0%} from the add-on's settings.")
+    if out.decks:
+        lines += ["", "Learning cards are cards you studied a short while ago. FSRS-7 brings them back after "
+                  "minutes or hours, also at night. They wait if you leave them.",
+                  "Your daily limits can hide some of these cards."]
+    if early:
+        lines += ["", f"{early:,} of the reviews are due earlier than FSRS-7 would show them: their date was set by "
+                  "Anki or by hand. Reschedule all cards changes that."]
+    return "\n".join(lines)
+
+
+def run_check():
+    def progress(cards, total):
+        if mw.progress.want_cancel():
+            raise optimizer.Cancelled()
+
+    def failed(err):
+        if not isinstance(err, optimizer.Cancelled):
+            showWarning(f"The check failed: {err}")
+
+    QueryOp(parent=mw, op=lambda col: ops.check_collection(col, progress),
+            success=lambda out: utils.showText(check_report(out), parent=mw, title="FSRS-7 check", copyBtn=True)
+            ).failure(failed).with_progress("Checking your cards…").run_in_background()
 
 
 def recompute_all_states(only_different=False, quiet=False):
@@ -847,6 +899,7 @@ def setup_menu():
         ("Settings…", on_settings),
         ("Optimize parameters…", on_optimize),
         ("Reschedule all cards…", run_reschedule),
+        ("Check my cards", run_check),
         (None, None),
         ("Resume FSRS-7 scheduling", on_resume),
         ("Pause FSRS-7 scheduling", on_pause),

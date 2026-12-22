@@ -502,6 +502,57 @@ check(len({col.get_card(c).due for c in same}) > 3, "equal cards are spread out"
 check(ops.rebuild_states(col, ops.get_config(col), True).moved == 0, "a second time moves nothing")
 print("reschedule all cards OK")
 
+# ------------------------------------------------------------------ the first settings come from Deck Options
+for fsrs in (True, False):
+    col = new_col()
+    col.set_config("fsrs", fsrs)
+    check(ops.first_config(col) == ops.DEFAULT_CONFIG, "nothing to go by in an empty collection")
+    rare = no_steps_deck(col)  # its own preset
+    for did, retention, longest in ((1, 0.85, 180), (rare, 0.97, 30)):
+        c = col.decks.config_dict_for_deck_id(did)
+        c["desiredRetention"], c["rev"]["maxIvl"] = retention, longest
+        col.decks.update_config(c)
+    for i in range(5):
+        add_card(col, 1 if i else rare, f"first {i}")
+    check(ops.first_config(col) == dict(ops.DEFAULT_CONFIG, retention=0.85 if fsrs else 0.9, maxInterval=180),
+          "from the preset most cards use")
+print("first settings from Deck Options OK")
+
+# ------------------------------------------------------------------ check my cards
+col = new_col()
+col.set_config("fsrs", True)
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
+part = col.decks.id("Part")
+c = col.decks.config_dict_for_deck_id(1)
+c["desiredRetention"] = 0.8
+col.decks.update_config(c)
+cids = [review_card(col, did, ((90 + i, 3), (60 + i, 3), (40, 3))) for i, did in enumerate([1] * 6 + [part] * 4)]
+soon = add_card(col, part, "learning")
+answer(col, soon, CardAnswer.AGAIN)
+ops.rebuild_states(col, ops.get_config(col), True)
+out = ops.check_collection(col)
+check(out.cards == 11 and not (out.problems or out.wrong or out.missing) and not out.decks, f"all right, nothing due {out}")
+col.sched.set_due_date(cids[:3], "0")
+c = col.get_card(soon)
+c.due = int(time.time()) - 60
+col.update_card(c)
+before = col.db.all("select * from cards"), revlog(col), col.mod
+out = ops.check_collection(col)
+check((col.db.all("select * from cards"), revlog(col), col.mod) == before, "looking changes nothing")
+d, p = out.decks["Default"], out.decks["Part"]
+check((d.reviews, d.learning, d.early, d.retention, d.anki_retention) == (3, 0, 3, 0.9, 0.8), f"{d}")
+check((p.reviews, p.learning, p.early) == (0, 1, 0) and 0.7 < p.recall < 1 and 2.7 < d.recall < 3, f"{p} {d}")
+c = col.get_card(cids[4])
+c.custom_data = c.custom_data.replace('"s7":', '"s7":9')
+col.update_card(c)
+c = col.get_card(cids[5])
+c.custom_data = ""
+col.update_card(c)
+col.set_config("cardStateCustomizer", col.get_config("cardStateCustomizer").replace('"retention": 0.9', '"retention": 0.7'))
+out = ops.check_collection(col)
+check(out.wrong == 1 and out.missing == 1 and "doesn't match the settings" in out.problems[0], f"errors are found: {out}")
+print("check my cards OK")
+
 # ------------------------------------------------------------------ states and the review log
 col = new_col()
 col.set_config("fsrs", True)
