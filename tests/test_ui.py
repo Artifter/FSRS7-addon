@@ -6,6 +6,7 @@ a stand-in main window. Needs: pip install aqt pyqt6 pyqt6-webengine
 import hashlib
 import importlib.util
 import json
+import random
 import os
 import sys
 import tempfile
@@ -539,8 +540,9 @@ charts.QueryOp = LaterQuery
 result = comparison.on_reviews(col, ops.DEFAULT_CONFIG)
 result.cards, result.reviews, result.loss_6, result.loss_7, result.default_6 = 1000, 800, 0.35, 0.33, 0
 result.retention_6, result.retention_7 = 0.9, 0.875
-result.buckets = [(b[0], n, 0.9, 0.95, 0.91) if n >= 10 else (b[0], n, 0.0, 0.5, 0.5)
-                  for b, n in zip(result.buckets, (3, 200, 100, 4, 300, 12, 0, 9))]
+result.decks, result.times = 3, [[(0.002, 200, 0.9, 1.0, 0.91), (0.4, 100, 0.8, 1.0, 0.85), (2, 300, 0.9, 0.95, 0.91), (12, 100, 0.85, 0.9, 0.85)]] + [[]] * 5
+result.times[3] = result.times[0][2:] + [(40, 50, 0.8, 0.9, 0.82)]
+result.said_6, result.said_7 = [(0.8, 400, 0.9), (0.95, 400, 0.88)], [(0.86, 400, 0.87), (0.9, 400, 0.9)]
 result.due_6, result.due_7 = [100 + 7 * d for d in range(31)], [140 + 9 * d for d in range(31)]
 calculated, compute = [], comparison.on_reviews
 comparison.on_reviews = lambda c, cfg, progress: (progress(0, 1), calculated.append(cfg), result)[2]
@@ -549,16 +551,27 @@ d = addon.SettingsDialog(None, fitted, names)
 tabs, tab = d.findChild(settings_module.QTabWidget), d.comparison
 assert tabs.count() == 4 and tabs.tabText(3) == "Compare with FSRS-6" and not waiting, "nothing is calculated before it is opened"
 tabs.setCurrentIndex(3)
-assert len(waiting) == 1 and tab.plot.graph and "answering Good" in tab.title.text(), "the first graph doesn't wait"
-tab.graph.setCurrentIndex(1)
-assert tab.plot.graph is None and tab.plot.message.startswith("Comparing")
+assert len(waiting) == 1 and tab.plot.graph is None and tab.plot.message.startswith("Comparing")
 waiting.pop()()
 g = tab.plot.graph
-assert calculated == [fitted] and [n for _, n in g.ticks] == ["10–60 min", "1–24 h", "1–3 days", "3–7 days", "1–3 weeks"], g.ticks
-assert g.series[0].values == [0.91, 0.91, None, 0.91, 0.91] and g.series[2].values[2] is None, "small groups aren't shown"
-assert "FSRS-7 was closer" in tab.note.text() and "Both were fitted" in tab.note.text(), tab.note.text()
+assert calculated == [fitted] and [n for _, n in g.ticks] == ["10 min", "1 h", "6 h", "1 day", "3 days", "10 days"], g.ticks
+assert [x.values for x in g.series] == [[0.91, 0.85, 0.91, 0.85], [1.0, 1.0, 0.95, 0.9], [0.9, 0.8, 0.9, 0.85]] and g.low == 0.7
+assert g.series[2].dots[2] == max(g.series[2].dots) == 7, "bigger dots for more answers"
+assert "On 700 answers in 3 decks, FSRS-7 was 1.4 and FSRS-6 8.6 percentage points off on average; after a day or more, 0.8 and 5.0." in tab.note.text() \
+    and "Both were fitted" in tab.note.text(), tab.note.text()
+tab.kind.setCurrentIndex(3)
+assert "after answering Good" in tab.title.text() and "after a day or more" not in tab.note.text() and "same day" not in tab.note.text()
+tab.kind.setCurrentIndex(1)
+assert "should remember a new card after answering Again" in tab.title.text() and "too few" in tab.note.text() and len(tab.plot.graph.series) == 2
+tab.kind.setCurrentIndex(0)
 tab.numbers.setChecked(True)
-assert [tab.table.item(0, c).text() for c in range(4)] == ["10–60 min (200 reviews)", "91%", "95%", "90%"] and tab.table.item(2, 3).text() == "–"
+assert [tab.table.item(0, c).text() for c in range(4)] == ["about 3 min (200 answers)", "91%", "100%", "90%"]
+tab.graph.setCurrentIndex(1)
+g = tab.plot.graph
+assert not tab.kind.isVisibleTo(tab) and g.x == [0.8, 0.86, 0.9, 0.95] == g.series[2].values, "every version has its own points"
+assert g.series[0].values == [None, 0.87, 0.9, None] and g.series[1].values == [0.9, None, None, 0.88]
+assert "FSRS-7 was closer" in tab.note.text() and "Both were fitted" in tab.note.text(), tab.note.text()
+assert [tab.table.item(1, c).text() for c in range(4)] == ["FSRS-7 predicted 86% (400 answers)", "87%", "–", "86%"]
 tab.graph.setCurrentIndex(2)
 assert [tab.table.item(30, c).text() for c in range(3)] == ["within 30 days", "410", "310"] and tab.stack.currentIndex() == 1
 assert "(on average 87.5% with FSRS-7, 90% with FSRS-6)" in tab.note.text(), tab.note.text()
@@ -606,24 +619,84 @@ try:
 except RuntimeError:
     pass
 assert tab.result is None, "closing the window stops the calculation"
-# the target is inside the graph, also when nobody forgets that much in 30 days
-flat = types.SimpleNamespace(days=[0.001, 1, 30], six=[1, 0.99, 0.95], seven=[0.99, 0.98, 0.94], target=0.85, deck="x")
-assert charts.forgetting_graph(flat, 4).low == 0.8
-# what it says about fairness, few reviews and one group
+# what it says about fairness, and with few reviews
 default = dict(fitted, params=ops.DEFAULT_CONFIG["params"])
 for cfg, default_6, words in ((fitted, 900, "FSRS-6 uses its default"), (default, 0, "FSRS-7 still uses its default"), (default, 900, "")):
     result.default_6 = default_6
-    note = charts.reviews_graph(result, cfg).note
-    assert words in note and ("Not quite fair" in note) == bool(words), note
+    for note in (charts.said_graph(result, cfg).note, charts.forgetting_graph(result, 0, cfg).note):
+        assert words in note and ("Not quite fair" in note) == bool(words), note
 result.loss_6 = 0.31
-assert "FSRS-6 was closer" in charts.reviews_graph(result, fitted).note
-result.reviews, result.buckets = 20, result.buckets[1:2]
-tab.plot.show_graph(charts.reviews_graph(result, fitted))
-assert "aren't enough answers" in tab.plot.graph.note and not tab.plot.grab().isNull()
+assert "FSRS-6 was closer" in charts.said_graph(result, fitted).note
+result.said_6 = result.said_6[:1]
+assert charts.said_graph(result, fitted) is None and [charts.duration(d) for d in (5e-5, 0.007, 0.4, 3.21, 40, 900)] == \
+    ["4 s", "10 min", "10 h", "3.2 days", "40 days", "2.5 years"]
 for most, want in ((0, (1, 1)), (3, (3, 1)), (7, (8, 2)), (375, (400, 100)), (1234, (1500, 500))):
     assert charts.nice_scale(most) == want, (most, charts.nice_scale(most))
 comparison.on_reviews = compute
 charts.QueryOp = SyncQuery
+
+
+def user(decks=1, cards=0, reviews=0, kind=0, factor=2500, fsrs=True, presets=False, name="Deck <b>{}</b> & more", gone=False):
+    """A collection of someone else who installs the add-on."""
+    other = Collection(os.path.join(tempfile.mkdtemp(), "c.anki2"))
+    other.set_config("fsrs", fsrs)
+    rng, used, dids = random.Random(3), 0, []
+    for i in range(decks):
+        did = other.decks.id(name.format(i))
+        dids.append(did)
+        if presets:
+            conf = other.decks.get_config(other.decks.add_config_returning_id(str(i)))
+            conf["fsrsParams6"] = [round(x * rng.uniform(0.95, 1.05), 4) for x in comparison.DEFAULT_6]
+            other.decks.update_config(conf)
+            deck = other.decks.get(did)
+            deck["conf"] = conf["id"]
+            other.decks.save(deck)
+    for i in range(cards):
+        n = other.new_note(other.models.by_name("Basic"))
+        n["Front"] = str(i)
+        other.add_note(n, dids[i % decks])
+        t, c = time.time() - rng.uniform(1, 200) * 86400, n.cards()[0]
+        for k in range(reviews):
+            used = max(used + 1, int(t * 1000))
+            other.db.execute("insert or ignore into revlog values (?,?,-1,?,5,1,?,5000,?)", int(t * 1000) + i, c.id, rng.choice([1, 2, 3, 3, 4]), factor, kind or int(k > 0))
+            t += rng.choice([rng.uniform(60, 40000), rng.uniform(1, 30) * 86400])
+            if t > time.time():
+                break
+        if reviews:
+            c.type, c.queue, c.ivl = 2, 2, 5
+            other.update_card(c)
+    if gone:
+        other.db.execute("update cards set did = 999 where id % 2 = 0")
+    return other
+
+
+mine = col, mw.col
+for who, someone, cfg, dots in (
+        ("just installed Anki", user(), {}, False), ("new cards only", user(3, 30), {}, False), ("first day", user(1, 12, 1), {}, False),
+        ("a few reviews", user(2, 15, 4), {}, False), ("one deck", user(1, 150, 8), {}, True), ("300 decks", user(300, 600, 6, presets=True), {}, True),
+        ("SM-2, FSRS never on", user(4, 200, 8, fsrs=False), {}, True), ("only cut-off histories", user(2, 100, 8, kind=1), {}, False),
+        ("only one listed deck", user(5, 300, 8), dict(onlyListedDecks=True, decks=[{"deck": "Deck <b>1</b> & more", "retention": 0.8}]), True),
+        ("no deck listed", user(5, 100, 5), dict(onlyListedDecks=True), False), ("lost decks", user(4, 200, 8, gone=True), {}, True)):
+    mw.col = col = someone  # SyncQuery reads col
+    d = addon.SettingsDialog(None, dict(ops.DEFAULT_CONFIG, **cfg), [])
+    d.resize(700, 540)
+    tab = d.comparison
+    d.findChild(settings_module.QTabWidget).setCurrentIndex(3)
+    for i, graph in enumerate(charts.GRAPHS):
+        for kind in range(len(charts.KINDS) if i == 0 else 1):
+            tab.graph.setCurrentIndex(i)
+            tab.kind.setCurrentIndex(kind)
+            texts = tab.title.text() + tab.note.text() + tab.plot.message
+            assert not isinstance(tab.result, str) and not tab.grab().isNull() and "failed" not in texts, (who, graph, tab.result)
+            assert "Deck <b>" not in texts and "Default" not in texts, (who, "no single deck is named", texts)
+            if i == 0:
+                g = tab.plot.graph
+                assert g and all(0 <= v <= 1 for x in g.series for v in x.values), (who, "the first graph always shows something")
+                if kind == 0:
+                    assert (len(g.series) == 3) == dots, (who, tab.result.times[0])
+    d.reject()
+    someone.close()
+col, mw.col = mine
 if len(sys.argv) > 2:  # screenshots
     d = addon.SettingsDialog(None, dict(full, onlyListedDecks=False), names)
     tabs = d.findChild(settings_module.QTabWidget)

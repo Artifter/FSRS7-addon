@@ -17,10 +17,11 @@ from . import comparison
 
 # checked for colour blindness and contrast on Anki's light and dark window
 COLORS = {"seven": ("#257de0", "#338ced"), "six": ("#f47230", "#e76624")}
-SIX, SEVEN, REAL = "FSRS-6", "FSRS-7", "What really happened"
-GRAPHS = ["Forgetting a new card", "Your reviews", "Cards due in the next 30 days"]
-ANSWERS = ["Again", "Hard", "Good", "Easy"]
-MIN_REVIEWS = 10  # fewer in a group say nothing
+SIX, SEVEN, REAL = "FSRS-6", "FSRS-7", "What you really remembered"
+GRAPHS = ["How much you remember", "How reliable the predictions are", "Cards due in the next 30 days"]
+KINDS = ["All reviews", "After Again", "After Hard", "After Good", "After Easy", "New cards, first review"]
+TIMES = [("1 min", 1 / 1440), ("10 min", 10 / 1440), ("1 h", 1 / 24), ("6 h", 0.25), ("1 day", 1), ("3 days", 3),
+         ("10 days", 10), ("30 days", 30), ("90 days", 90), ("1 year", 365), ("3 years", 1095), ("10 years", 3650)]
 
 
 def percent(x):
@@ -31,65 +32,116 @@ def count(x):
     return "–" if x is None else f"{x:,}"
 
 
-def line(name, color, values):
-    return SimpleNamespace(name=name, color=color, values=values, dots=False)
+def line(name, color, values, dashed=False):
+    return SimpleNamespace(name=name, color=color, values=values, dots=None, dashed=dashed)
+
+
+def sizes(counts):
+    """Radius of dots: bigger with more answers."""
+    return [3.5 + 3.5 * math.sqrt(n / max(counts)) for n in counts]
+
+
+def from_low(values):
+    """A percent axis up to 100% with room for all values."""
+    low = max(0.0, math.floor(min(values) * 10 - 1e-9) / 10)
+    return dict(low=low, high=1.0, steps=[low + i * 0.1 for i in range(round((1 - low) * 10) + 1)], form=percent)
 
 
 # ---------------------------------------------------------------- what the graphs show
 
-def forgetting_graph(a, rating):
-    ticks = [("1 min", 1 / 1440), ("10 min", 10 / 1440), ("1 h", 1 / 24), ("6 h", 0.25), ("1 day", 1), ("3 days", 3),
-             ("10 days", 10), ("30 days", 30)]
-    place = [math.log(t) for t in a.days]
-    nearest = [min(range(len(a.days)), key=lambda i: abs(place[i] - math.log(t))) for _, t in ticks]
-    low = math.floor(min(a.six + a.seven + [a.target]) * 10 - 1e-9) / 10
+def time_axis(days):
+    ticks = [(math.log(t), name) for name, t in TIMES if days[0] * 0.8 <= t <= days[-1] * 1.25]
+    return dict(x=[math.log(t) for t in days], ticks=ticks)
+
+
+def forgetting_graph(r, kind, cfg):
+    """What was remembered after how long and what was predicted, over all decks."""
+    groups = r.times[kind]
+    if len(groups) < 2:
+        return expected_graph(r, kind)
+    n = sum(g[1] for g in groups)
+
+    def off(groups):
+        return [f"{sum(g[1] * abs(g[k] - g[2]) for g in groups) / sum(g[1] for g in groups) * 100:.1f}" for k in (4, 3)]
+
+    later = [g for g in groups if g[0] >= 1]
+    note = f"The closer a line is to the dots, the better; bigger dots stand for more answers. On {n:,} answers {where(r)}, "
+    if len(later) == len(groups):
+        note += "FSRS-7 was {} and FSRS-6 {} percentage points off on average. ".format(*off(groups))
+    else:
+        note += "FSRS-7 was {} and FSRS-6 {} percentage points off on average".format(*off(groups))
+        note += "; after a day or more, {} and {}".format(*off(later)) if later else ""
+        note += ". FSRS-6 counts whole days, so on the same day it always expects 100%. "
     return SimpleNamespace(
-        title=f"How well you remember a new card after answering {ANSWERS[rating - 1]}",
-        note="FSRS-6 counts whole days, so for the rest of the first day it assumes that you still remember. FSRS-7 "
-             f"uses the exact time. With your parameters for “{a.deck}”.",
-        x=place, ticks=[(math.log(t), name) for name, t in ticks],
-        heads=[duration(t) for t in a.days], rows=[(name, i) for (name, _), i in zip(ticks, nearest)],
-        head="After", series=[line(SEVEN, "seven", a.seven), line(SIX, "six", a.six)], low=low, high=1.0,
-        steps=[low + i * 0.1 for i in range(round((1 - low) * 10) + 1)], form=percent,
-        target=(a.target, f"your target {a.target:.0%}"), ends=False)
+        title="How much you remember, by the time since the last answer" if kind == comparison.ALL else
+        "How much you remember of new cards at their first review" if kind == comparison.FIRST else
+        f"How much you remember after answering {KINDS[kind][6:]}", note=note + fairness(r, cfg), **time_axis([g[0] for g in groups]),
+        heads=[f"{duration(g[0])} after the last answer · {g[1]:,} answers" for g in groups],
+        rows=[(f"about {duration(g[0])} ({g[1]:,} answers)", i) for i, g in enumerate(groups)], head="Time since the last answer",
+        series=[line(SEVEN, "seven", [g[4] for g in groups]), line(SIX, "six", [g[3] for g in groups]),
+                SimpleNamespace(name=REAL, color=None, values=[g[2] for g in groups], dots=sizes([g[1] for g in groups]), dashed=False)],
+        **from_low([v for g in groups for v in g[2:]]), ends=False, sparse=False)
+
+
+def expected_graph(r, kind):
+    """Without enough answers: what both versions expect of a new card."""
+    rating = kind if 1 <= kind <= 4 else 3
+    e = r.expected[rating - 1]
+    nearest = [(name, min(range(len(e.days)), key=lambda i: abs(math.log(e.days[i] / t)))) for name, t in TIMES if t <= 30]
+    return SimpleNamespace(
+        title=f"How well you should remember a new card after answering {KINDS[rating][6:]}",
+        note="Your answers of this kind are still too few, or too close together in time, to show what you really "
+             "remember. So this is only what both versions expect, on average over all your decks. FSRS-6 counts whole days, so on the same day it always "
+             "expects 100%.", **time_axis(e.days), heads=[f"{duration(t)} after the answer" for t in e.days],
+        rows=nearest, head="Time since the answer", series=[line(SEVEN, "seven", e.seven), line(SIX, "six", e.six)],
+        **from_low(e.six + e.seven), ends=False, sparse=False)
+
+
+def where(r):
+    return f"in {r.decks:,} decks" if r.decks > 1 else "in one deck"
 
 
 def duration(days):
     minutes = days * 1440
+    if minutes < 0.95:
+        return f"{max(1, round(minutes * 60))} s"
     if minutes < 59.5:
-        return f"{max(1, round(minutes))} min"
+        return f"{round(minutes)} min"
+    if days >= 730:
+        return f"{days / 365:.1f} years"
     return f"{minutes / 60:.0f} h" if minutes < 23.5 * 60 else f"{days:.1f} days" if days < 9.95 else f"{days:.0f} days"
 
 
-def reviews_graph(r, cfg):
-    shown = [b if b[1] >= MIN_REVIEWS else (b[0], b[1], None, None, None) for b in r.buckets]
-    used = [i for i, b in enumerate(shown) if b[1] >= MIN_REVIEWS]
-    shown = shown[used[0]:used[-1] + 1]
-    values = [v for b in shown for v in b[2:] if v is not None]
-    low = max(0.0, math.floor(min(values, default=0.5) * 10 - 1e-9) / 10)
-    note = "There aren't enough answers after a day or more to say which is closer."
-    if r.reviews >= 50:
-        gap = r.loss_6 - r.loss_7
-        verdict = "both were equally close" if abs(gap) < 0.002 else f"{SEVEN if gap > 0 else SIX} was closer"
-        note = (f"On your {r.reviews:,} answers after a day or more, {verdict}: average error {r.loss_7:.3f} with "
-                f"FSRS-7 and {r.loss_6:.3f} with FSRS-6 (log loss, lower is better). ")
-        default_7 = cfg["params"] == ops.DEFAULT_CONFIG["params"] and not any("params" in d for d in cfg["decks"])
-        if r.default_6 > r.cards / 2 and not default_7:
-            note += ("Not quite fair: FSRS-6 uses its default parameters, because it wasn't optimized in Deck Options "
-                     "for most of these cards.")
-        elif default_7 and r.default_6 <= r.cards / 2:
-            note += "Not quite fair: FSRS-7 still uses its default parameters. Adapt it to your memory first."
-        elif not default_7:
-            note += "Both were fitted to your reviews, so this doesn't prove how well they predict new ones."
+def fairness(r, cfg):
+    default_7 = cfg["params"] == ops.DEFAULT_CONFIG["params"] and not any("params" in d for d in cfg["decks"])
+    if r.default_6 > r.cards / 2 and not default_7:
+        return ("Not quite fair: FSRS-6 uses its default parameters, because it wasn't optimized in Deck Options "
+                "for most of these cards.")
+    if default_7 and r.default_6 <= r.cards / 2:
+        return "Not quite fair: FSRS-7 still uses its default parameters. Adapt it to your memory first."
+    return "" if default_7 else "Both were fitted to your reviews, so this doesn't prove how well they predict new ones."
+
+
+def said_graph(r, cfg):
+    """How often answers with a certain prediction were right. None without enough answers."""
+    if not r.said_6 or not r.said_7 or len(r.said_6 + r.said_7) < 4:
+        return None
+    points = sorted([(x, SEVEN, n, y) for x, n, y in r.said_7] + [(x, SIX, n, y) for x, n, y in r.said_6])
+    x, wide = [q[0] for q in points], points[-1][0] - points[0][0]
+    step = next((k for k in (10, 5, 2) if wide * 100 >= 2.5 * k), 1)
+    gap = r.loss_6 - r.loss_7
+    verdict = "both were equally close" if abs(gap) < 0.002 else f"{SEVEN if gap > 0 else SIX} was closer"
     return SimpleNamespace(
-        title="What was predicted for your reviews, and what really happened", note=note,
-        x=list(range(len(shown))), ticks=[(i, b[0]) for i, b in enumerate(shown)],
-        heads=[f"{b[0]} after the last answer · {b[1]:,} reviews" for b in shown],
-        rows=[(f"{b[0]} ({b[1]:,} reviews)", i) for i, b in enumerate(shown)], head="Time since the last answer",
-        series=[line(SEVEN, "seven", [b[4] for b in shown]), line(SIX, "six", [b[3] for b in shown]),
-                SimpleNamespace(name=REAL, color=None, values=[b[2] for b in shown], dots=True)],
-        low=low, high=1.0, steps=[low + i * 0.1 for i in range(round((1 - low) * 10) + 1)], form=percent,
-        target=None, ends=False)
+        title="When it says 90%, do you remember 90%?",
+        note="From left to right: what was predicted; upwards: how much you remembered. The closer to the dashed line, the "
+             f"better. On {r.reviews:,} answers after a day or more {where(r)}, {verdict}: average error {r.loss_7:.3f} with "
+             f"FSRS-7 and {r.loss_6:.3f} with FSRS-6 (log loss, lower is better). " + fairness(r, cfg),
+        x=x, ticks=[(k / 100, f"{k}%") for k in range(0, 101, step) if x[0] - 0.005 <= k / 100 <= x[-1] + 0.005],
+        heads=[f"{name} predicted {q:.0%} for {n:,} answers" for q, name, n, _ in points],
+        rows=[(f"{name} predicted {q:.0%} ({n:,} answers)", i) for i, (q, name, n, _) in enumerate(points)], head="Predicted",
+        series=[line(who, color, [y if name == who else None for _, name, _, y in points])
+                for who, color in ((SEVEN, "seven"), (SIX, "six"))] + [line("Perfect", None, x, dashed=True)],
+        **from_low(x + [q[3] for q in points]), ends=False, sparse=True)
 
 
 def due_graph(r):
@@ -107,7 +159,7 @@ def due_graph(r):
         heads=["today, with overdue cards"] + [f"by day {d}" for d in range(1, 31)],
         rows=[("today, with overdue cards" if d == 0 else f"within {d} day{'s' if d > 1 else ''}", d) for d in range(31)],
         head="Due", series=[line(SEVEN, "seven", r.due_7), line(SIX, "six", r.due_6)], low=0, high=top,
-        steps=list(range(0, top + 1, step)), form=count, target=None, ends=True)
+        steps=list(range(0, top + 1, step)), form=count, ends=True, sparse=False)
 
 
 def nice_scale(most):
@@ -185,15 +237,6 @@ class Plot(QWidget):
                 p.drawText(QPointF(left, a.bottom() + high + 4), name)
                 end = left + wide
         self.draw_legend(p, ink, surface, high)
-        if g.target:
-            y = self.py(g.target[0])
-            p.setPen(QPen(soft, 1.5, Qt.PenStyle.CustomDashLine))
-            pen = p.pen()
-            pen.setDashPattern([4, 3])
-            p.setPen(pen)
-            p.drawLine(QPointF(a.left(), y), QPointF(a.right(), y))
-            p.setPen(soft)
-            p.drawText(QPointF(a.left() + 4, y - 4 if y - high > a.top() else y + high), g.target[1])
         if self.at is not None:
             p.setPen(QPen(soft, 1))
             p.drawLine(QPointF(self.px(g.x[self.at]), a.top()), QPointF(self.px(g.x[self.at]), a.bottom()))
@@ -205,20 +248,26 @@ class Plot(QWidget):
     def color(self, series, ink):
         return QColor(COLORS[series.color][theme_manager.night_mode]) if series.color else ink
 
+    def pen(self, series, ink):
+        pen = QPen(self.color(series, ink), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        if series.dashed:
+            pen.setDashPattern([2, 3])
+        return pen
+
     def draw_series(self, p, s, ink, surface):
         points = [None if v is None else QPointF(self.px(x), self.py(v)) for x, v in zip(self.graph.x, s.values)]
-        if not s.dots:
-            p.setPen(QPen(self.color(s, ink), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            for a, b in zip(points, points[1:]):
-                if a is not None and b is not None:
-                    p.drawLine(a, b)
+        if s.dots is None:
+            p.setPen(self.pen(s, ink))
+            real = [q for q in points if q is not None]
+            for a, b in zip(real, real[1:]):
+                p.drawLine(a, b)
+        marks = self.graph.sparse and not s.dashed or len(points) == 1  # every value is a point of its own
         for i, q in enumerate(points):
-            alone = q is not None and not s.dots and (i == 0 or points[i - 1] is None) \
-                and (i + 1 == len(points) or points[i + 1] is None)
-            if q is not None and (s.dots or alone or i == self.at):
-                p.setPen(QPen(surface, 2))
+            if q is not None and (s.dots or marks or i == self.at and not s.dashed):
+                size = s.dots[i] if s.dots else 4 if marks and i != self.at else 5
+                p.setPen(QPen(surface, 1.5))
                 p.setBrush(self.color(s, ink))
-                p.drawEllipse(q, 5, 5)
+                p.drawEllipse(q, size, size)
                 p.setBrush(Qt.BrushStyle.NoBrush)
 
     def draw_legend(self, p, ink, surface, high):
@@ -231,7 +280,7 @@ class Plot(QWidget):
                 p.drawEllipse(QPointF(x + 8, y), 4, 4)
                 p.setBrush(Qt.BrushStyle.NoBrush)
             else:
-                p.setPen(QPen(self.color(s, ink), 2))
+                p.setPen(self.pen(s, ink))
                 p.drawLine(QPointF(x, y), QPointF(x + 16, y))
             p.setPen(ink)
             p.drawText(QPointF(x + 22, y + p.fontMetrics().ascent() / 2 - 1), s.name)
@@ -256,7 +305,8 @@ class Plot(QWidget):
             self.at = at
             self.update()
         QToolTip.showText(event.globalPosition().toPoint(), f"{g.heads[at]}<br>" + "<br>".join(
-            f"<b>{g.form(s.values[at])}</b> {s.name}" for s in g.series), self)
+            f"<b>{g.form(s.values[at])}</b> {REAL if g.sparse else s.name}" for s in g.series
+            if s.values[at] is not None and not s.dashed), self)
 
     def leaveEvent(self, event):
         self.at = None
@@ -270,11 +320,10 @@ class ComparisonTab(QWidget):
 
     def __init__(self, settings):
         super().__init__()
-        self.settings, self.cfg, self.result, self.run, self.main = settings, None, None, 0, None
-        self.graph, self.answer, self.numbers = QComboBox(), QComboBox(), QCheckBox("Show numbers")
+        self.settings, self.cfg, self.result, self.run = settings, None, None, 0
+        self.graph, self.kind, self.numbers = QComboBox(), QComboBox(), QCheckBox("Show numbers")
         self.graph.addItems(GRAPHS)
-        self.answer.addItems([f"Answered {a}" for a in ANSWERS])
-        self.answer.setCurrentIndex(2)
+        self.kind.addItems(KINDS)
         self.title, self.note, self.plot, self.table = QLabel(), QLabel(), Plot(), QTableWidget()
         bold = QFont(self.font())
         bold.setBold(True)
@@ -289,7 +338,7 @@ class ComparisonTab(QWidget):
         self.stack.addWidget(self.table)
         row = QHBoxLayout()
         row.addWidget(self.graph)
-        row.addWidget(self.answer)
+        row.addWidget(self.kind)
         row.addStretch()
         row.addWidget(self.numbers)
         lay = QVBoxLayout(self)
@@ -298,7 +347,7 @@ class ComparisonTab(QWidget):
         lay.addWidget(self.stack, 1)
         lay.addWidget(self.note)
         self.graph.currentIndexChanged.connect(lambda _: self.draw())
-        self.answer.currentIndexChanged.connect(lambda _: self.draw())
+        self.kind.currentIndexChanged.connect(lambda _: self.draw())
         self.numbers.toggled.connect(lambda _: self.draw())
 
     def refresh(self):
@@ -312,8 +361,6 @@ class ComparisonTab(QWidget):
             self.cfg, self.result = None, None
             self.run += 1
             return self.message(f"Please correct the settings first: {problem}")
-        if self.main is None:  # asked once: later the collection may be busy calculating
-            self.main = comparison.main_deck(aqt.mw.col)
         if json.dumps(cfg, sort_keys=True) != json.dumps(self.cfg, sort_keys=True):
             self.cfg, self.result = cfg, None
             self.calculate()
@@ -351,23 +398,18 @@ class ComparisonTab(QWidget):
 
     def draw(self):
         which = self.graph.currentIndex()
-        self.answer.setVisible(which == 0)
+        self.kind.setVisible(which == 0)
         if self.cfg is None:
             return
         r = self.result
-        if which == 0:
-            rating = self.answer.currentIndex() + 1
-            graph = forgetting_graph(comparison.after_first_answer(self.main, self.cfg, rating), rating)
-        elif r is None:
+        if r is None:
             return self.message("Comparing your reviews…")
-        elif isinstance(r, str):
+        if isinstance(r, str):
             return self.message(f"The comparison failed: {r}")
-        elif not r.cards or (which == 1 and not any(b[1] >= MIN_REVIEWS for b in r.buckets)):
+        graph = (forgetting_graph(r, self.kind.currentIndex(), self.cfg) if which == 0 else said_graph(r, self.cfg)
+                 if which == 1 else due_graph(r) if r.cards else None)
+        if graph is None:
             return self.message("There aren't enough reviews yet.")
-        elif which == 1:
-            graph = reviews_graph(r, self.cfg)
-        else:
-            graph = due_graph(r)
         self.title.setText(graph.title)
         self.note.setText(graph.note)
         self.plot.show_graph(graph)

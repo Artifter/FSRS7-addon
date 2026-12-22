@@ -122,7 +122,7 @@ for name, cid in made:
         t = (revs[i][0] - revs[i - 1][0]) / 86400000
         p6, p7, y = cmp.recall_6(w, gaps[i], st6[0]), fsrs7.retrievability(s.params, t, st7), revs[i][1] > 1
         if h["complete"]:
-            rows.append((t, y, p6, p7))
+            rows.append((t, y, p6, p7, revs[i - 1][1], i == 1, gaps[i] >= 1))
             if gaps[i]:
                 loss = [loss[0] - math.log(max(p6 if y else 1 - p6, 1e-4)), loss[1] - math.log(max(p7 if y else 1 - p7, 1e-4)), loss[2] + 1]
         st6 = cmp.step_6(w, st6, gaps[i], revs[i][1])
@@ -133,14 +133,28 @@ for name, cid in made:
         day = max(0, min(max(1, round(ivl)), most) - ago)
         for d in range(day, 31):
             due[k][d] += 1
-check(sum(b[1] for b in out.buckets) == len(rows), "every answer after the first is counted")
-low = 0
-for (name, end), b in zip(cmp.BUCKETS, out.buckets):
-    mine = [r for r in rows if low <= r[0] < end]
-    low = end
-    check(b[0] == name and b[1] == len(mine), f"{b} {len(mine)}")
-    for got, k in zip(b[2:], (1, 2, 3)):
-        check(got is None and not mine or abs(got - sum(r[k] for r in mine) / len(mine)) < 1e-9, f"averages {b}")
+check(sum(g[1] for g in out.times[cmp.ALL]) > 0.9 * len(rows) > 500 and out.decks == 2, "nearly every answer is in a group")
+for kind, groups in enumerate(out.times):  # every group against a plain count of the answers in it
+    mine = sorted(r for r in rows if kind == cmp.ALL or kind == r[4] or kind == cmp.FIRST and r[5])
+    check(all(a[0] < b[0] for a, b in zip(groups, groups[1:])) and all(g[1] >= cmp.FEW for g in groups), "in order, none too small")
+    starts, at = [], 0
+    for g in groups:
+        while not (at + g[1] <= len(mine) and abs(sum(math.log(r[0]) for r in mine[at:at + g[1]]) / g[1] - math.log(g[0])) < 1e-9):
+            at += 1  # answers left out before this group
+            check(at < len(mine), f"kind {kind}: no such group {g}")
+        part = mine[at:at + g[1]]
+        for got, k in zip(g[2:], (1, 2, 3)):
+            check(abs(got - sum(r[k] for r in part) / len(part)) < 1e-9, f"averages {g}")
+        check((part[0][0] < 1) == (part[-1][0] < 1), "a group is either under or over a day")
+        at += g[1]
+for k, groups in ((2, out.said_6), (3, out.said_7)):
+    mine = sorted((r[k], r[1]) for r in rows if r[6])
+    check(sum(g[1] for g in groups) == len(mine) == out.reviews and 3 <= len(groups) <= cmp.BANDS, f"every answer after a day {groups}")
+    at = 0
+    for x, n, y in groups:
+        part = mine[at:at + n]
+        check(abs(sum(p[0] for p in part) / n - x) < 1e-9 and abs(sum(p[1] for p in part) / n - y) < 1e-9, f"{x} {n} {y}")
+        at += n
 check(out.reviews == loss[2] and abs(out.loss_6 - loss[0] / loss[2]) < 1e-9 and abs(out.loss_7 - loss[1] / loss[2]) < 1e-9, "log loss")
 check(out.due_6 == due[6] and out.due_7 == due[7] and out.due_7[-1] > out.due_7[0], f"cards due {out.due_6} {due[6]}")
 share = sum(name == "Plain" for name, _ in made) / len(made)
@@ -196,21 +210,28 @@ for row in rows:
     sim.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)", rid, *row[1:])
 cmp.MAX_CARDS = 20000
 real = cmp.on_reviews(sim, dict(ops.DEFAULT_CONFIG, params=truth))
-check(sum(b[1] for b in real.buckets) == len(rows) - 1500, "no answer is lost, failed ones neither")
-for name, n, right, _, p7 in real.buckets:
-    if n >= 100:
-        check(abs(right - p7) < 4 * math.sqrt(p7 * (1 - p7) / n), f"{name}: {right:.3f} happened, {p7:.3f} predicted, {n} reviews")
-check(sum(b[1] >= 100 for b in real.buckets) >= 6 and real.loss_7 < real.loss_6, f"FSRS-7 is closer here {real.buckets}")
-print("the dots match the truth:", ", ".join(f"{b[0]} {b[2]:.0%}/{b[4]:.0%}" for b in real.buckets if b[1]))
+groups = real.times[cmp.ALL]
+check(sum(g[1] for g in groups) > 0.99 * (len(rows) - 1500) and len(groups) >= 10, "answers aren't lost, failed ones neither")
+for kind in real.times:
+    for t, n, right, _, p7 in kind:
+        check(abs(right - p7) < 4.5 * math.sqrt(p7 * (1 - p7) / n), f"{t} days: {right:.3f} happened, {p7:.3f} predicted, {n} reviews")
+for x, n, y in real.said_7:
+    check(abs(x - y) < 4.5 * math.sqrt(x * (1 - x) / n), f"it said {x:.3f}, {y:.3f} happened, {n} reviews")
+check(real.loss_7 < real.loss_6, "FSRS-7 is closer here")
+print("the dots match the truth:", ", ".join(f"{g[0]:.2g} d {g[2]:.0%}/{g[4]:.0%}" for g in groups))
 
-# ---- the first 30 days
-for rating in (1, 2, 3, 4):
-    a = cmp.after_first_answer(cmp.main_deck(col), cfg, rating)
-    check(a.deck == cmp.after_first_answer(cmp.main_deck(col), cfg, 1).deck and abs(a.days[0] - 1 / 1440) < 1e-9 and abs(a.days[-1] - 30) < 1e-9, "range")
-    check(all(r == 1 for t, r in zip(a.days, a.six) if t < 0.99) and all(x >= y for x, y in zip(a.six, a.six[1:]))
-          and all(x > y for x, y in zip(a.seven, a.seven[1:])), "FSRS-6 is flat on the first day, FSRS-7 falls at once")
+# ---- the first 30 days: the average over the decks, by their number of cards
+every = [(sum(name == n for n, _ in made), cmp.fill_6(opt[name].params), ops.settings_for(cfg, name).params) for name in decks]
+for rating, e in enumerate(out.expected, 1):
+    check(abs(e.days[0] - 1 / 1440) < 1e-9 and abs(e.days[-1] - 30) < 1e-9, "range")
+    for i in range(0, len(e.days), 37):
+        want_6 = sum(n * cmp.recall_6(w6, int(e.days[i]), cmp.first_6(w6, rating)[0]) for n, w6, _ in every) / 400
+        want_7 = sum(n * fsrs7.retrievability(w7, e.days[i], fsrs7.init_state(w7, rating)) for n, _, w7 in every) / 400
+        check(abs(e.six[i] - want_6) < 1e-9 and abs(e.seven[i] - want_7) < 1e-9, f"average over the decks {e.days[i]}")
+    check(all(abs(r - 1) < 1e-9 for t, r in zip(e.days, e.six) if t < 0.999) and all(x > y - 1e-9 for x, y in zip(e.six, e.six[1:]))
+          and all(x > y for x, y in zip(e.seven, e.seven[1:])), "FSRS-6 is flat on the first day, FSRS-7 falls at once")
 empty = Collection(os.path.join(tempfile.mkdtemp(), "c.anki2"))
 nothing = cmp.on_reviews(empty, ops.DEFAULT_CONFIG)
 check(nothing.cards == nothing.reviews == 0 and nothing.due_7 == [0] * 31, "an empty collection")
-check(cmp.after_first_answer(cmp.main_deck(empty), ops.DEFAULT_CONFIG, 3).deck == "Default", "has curves too")
+check(len(nothing.expected) == 4 and nothing.expected[2].seven[-1] < 1 and not any(nothing.times), "still shows what to expect")
 print(f"COMPARISON OK ({checks} checks)")

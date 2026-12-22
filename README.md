@@ -44,9 +44,9 @@ Deck Options. From then on, change them in the add-on's **Settings…**, and rep
 step 3 to apply a change to existing cards. Single decks can have their own values,
 for example a shorter maximum before an exam.
 
-**See the difference first:** **Settings… › Compare with FSRS-6** shows how fast you
-forget according to both, which one predicted your past reviews better, and how many
-cards would come due over the next 30 days. It changes nothing.
+**See the difference first:** **Settings… › Compare with FSRS-6** looks at the reviews in
+all your decks and shows how much you really remembered next to what both versions
+predicted, and how many cards would come due over the next 30 days. It changes nothing.
 
 ## Good to know
 - **Most interval options in Deck Options stop applying:** desired retention,

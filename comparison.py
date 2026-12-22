@@ -15,9 +15,13 @@ DEFAULT_6 = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.872
 S_MIN, S_MAX = 0.001, 36500.0
 MAX_CARDS = 20000  # more than that: a random sample
 DAY = 86400
-# time since the last answer, in days
-BUCKETS = [("under 10 min", 10 / 1440), ("10–60 min", 1 / 24), ("1–24 h", 1), ("1–3 days", 3), ("3–7 days", 7),
-           ("1–3 weeks", 21), ("3–8 weeks", 56), ("over 8 weeks", math.inf)]
+# Answers are collected in narrow steps of time and joined into groups for the graph.
+# One step is a quarter of a factor e; an edge lies at exactly one day.
+STEP = 0.25
+GROUPS = 20  # about as many groups as fit a graph
+BANDS = 8  # the same for ranges of predictions
+FEW = 30  # fewer answers in a group say nothing
+ALL, FIRST = 0, 5  # kinds of answers: all; 1-4: by the answer before; those after a new card's first answer
 
 
 # ---------------------------------------------------------------- FSRS-6
@@ -91,55 +95,89 @@ def day_gaps(ids, cutoff):
     return [0] + [a - b for a, b in zip(ago, ago[1:])]
 
 
-# ---------------------------------------------------------------- the three comparisons
+# ---------------------------------------------------------------- the comparisons
 
-def main_deck(col):
-    """Name and Deck Options of the deck with the most cards that aren't suspended."""
-    rows = col.db.all("select (case when odid then odid else did end), count() from cards "
-                      "where queue != -1 group by 1 order by 2 desc limit 1")
-    did = rows[0][0] if rows and col.decks.get(rows[0][0], default=False) else 1
-    return SimpleNamespace(name=col.decks.name(did), anki=ops.anki_options(col, did))
-
-
-def after_first_answer(main, cfg, rating):
-    """Recall over the first 30 days after the first answer on a new card of main_deck()."""
-    deck = ops.settings_for(cfg, main.name)
-    w6, w7 = fill_6(main.anki.params), deck.params
-    s6, st7 = first_6(w6, rating)[0], fsrs7.init_state(w7, rating)
+def expected(settings):
+    """Recall in the first 30 days after each first answer on a new card, on average.
+    settings: [(cards, FSRS-6 parameters, FSRS-7 parameters)] of all decks."""
     lo, hi = math.log(1 / 1440), math.log(30)
-    days = [math.exp(lo + (hi - lo) * i / 240) for i in range(241)]
-    return SimpleNamespace(
-        days=days, six=[recall_6(w6, math.floor(t + 1e-9), s6) for t in days],
-        seven=[fsrs7.retrievability(w7, t, st7) for t in days], target=deck.retention, deck=main.name)
+    days = {math.exp(lo + (hi - lo) * i / 200) for i in range(200)}  # day 30 comes with the whole days
+    days = sorted(days | {d - e for d in range(1, 31) for e in (0, 1e-6)})  # FSRS-6 drops once a day
+    total, out = sum(n for n, _, _ in settings), []
+    for rating in (1, 2, 3, 4):
+        six, seven = [0.0] * len(days), [0.0] * len(days)
+        for n, w6, w7 in settings:
+            s6, st7 = first_6(w6, rating)[0], fsrs7.init_state(w7, rating)
+            for i, t in enumerate(days):
+                six[i] += recall_6(w6, math.floor(t), s6) * n / total
+                seven[i] += fsrs7.retrievability(w7, t, st7) * n / total
+        out.append(SimpleNamespace(days=days, six=six, seven=seven))
+    return out
+
+
+def joined(steps):
+    """Groups [(days, answers, recalled, FSRS-6's prediction, FSRS-7's)] with averages, of
+    neighbouring steps {number: [answers, recalled, sums of both predictions, sum of log days]}."""
+    enough = max(FEW, sum(s[0] for s in steps.values()) / GROUPS)
+    groups, now, start = [], None, 0
+    for k in sorted(steps):
+        # not across a wide gap (wider while there are few), and not across one day: FSRS-6 starts to count there
+        if now is None or now[0] >= enough or (k - start) * STEP >= (1 if now[0] >= FEW else 2) or start < 0 <= k:
+            now, start = [0, 0, 0.0, 0.0, 0.0], k
+            groups.append(now)
+        for i, x in enumerate(steps[k]):
+            now[i] += x
+    return [(math.exp(log / n), n, right / n, p6 / n, p7 / n) for n, right, p6, p7, log in groups if n >= FEW]
+
+
+def said(percents):
+    """Groups [(average prediction, answers, share recalled)] of answers with similar
+    predictions, from {whole percent: [answers, recalled, sum of predictions]}."""
+    enough, groups = max(FEW, sum(b[0] for b in percents.values()) / BANDS), []
+    for k in sorted(percents):
+        if not groups or groups[-1][0] >= enough:
+            groups.append([0, 0, 0.0])
+        groups[-1] = [a + b for a, b in zip(groups[-1], percents[k])]
+    if len(groups) > 1 and groups[-1][0] < enough:
+        last = groups.pop()
+        groups[-1] = [a + b for a, b in zip(groups[-1], last)]
+    return [(total / n, n, right / n) for n, right, total in groups if n >= FEW]
 
 
 def on_reviews(col, cfg, progress=None, seed=1):
-    """What both models predicted for your answers, what really happened, and when
-    your cards would come due if all were rescheduled now.
+    """What both versions predicted for the answers in all decks, what really happened, and
+    when the cards would come due if all were rescheduled now.
 
-    buckets: [(name, reviews, recalled, FSRS-6's prediction, FSRS-7's)] with averages;
-    reviews, loss_6, loss_7: log loss on answers after a day or more;
+    times: for each kind of answers (ALL, 1-4, FIRST) what joined() returns;
+    said_6, said_7: what said() returns, for answers after a day or more;
+    reviews, loss_6, loss_7: how many those are, and the log loss;
     due_6, due_7: cards that will have come due by day 0 (today) to 30;
     retention_6, retention_7: the desired retention of those cards on average;
-    default_6: how many of the cards use FSRS-6's default parameters."""
+    default_6: how many of the cards use FSRS-6's default parameters;
+    decks: how many decks the cards are in; expected: see expected()."""
     cutoff, options, names = col.sched.day_cutoff, {}, {d.id: d.name for d in col.decks.all_names_and_ids()}
     hists = ops.read_histories(col)
     cards = [(cid, did, ctype, queue) for cid, did, ctype, queue in col.db.all(
         "select id, (case when odid then odid else did end), type, queue from cards where type != 0")
         if cid in hists and ops.settings_for(cfg, names.get(did, "")).covered]
-    total = len(cards)
+    total, decks = len(cards), len({did for _, did, _, _ in cards})
     if total > MAX_CARDS:
         cards = random.Random(seed).sample(cards, MAX_CARDS)
-    sums = [[0, 0, 0.0, 0.0] for _ in BUCKETS]
+    times, percents = [{} for _ in range(FIRST + 1)], ({}, {})
     due_6, due_7, wanted = [0] * 31, [0] * 31, []
-    out = SimpleNamespace(cards=total, reviews=0, loss_6=0.0, loss_7=0.0, default_6=0, sampled=total > MAX_CARDS)
-    for n, (cid, did, ctype, queue) in enumerate(cards):
-        if progress and n % 200 == 0:
-            progress(n, len(cards))
+    out = SimpleNamespace(cards=total, reviews=0, loss_6=0.0, loss_7=0.0, default_6=0, sampled=total > MAX_CARDS,
+                          decks=decks)
+
+    def of_deck(did):
         if did not in options:
             anki = ops.anki_options(col, did)
             options[did] = fill_6(anki.params), anki, ops.settings_for(cfg, names.get(did, ""))
-        w6, anki, deck = options[did]
+        return options[did]
+
+    for n, (cid, did, ctype, queue) in enumerate(cards):
+        if progress and n % 200 == 0:
+            progress(n, len(cards))
+        w6, anki, deck = of_deck(did)
         w7, h = deck.params, hists[cid]
         out.default_6 += not anki.params
         ids, ratings = [r[0] for r in h["revs"]], [r[1] for r in h["revs"]]
@@ -152,13 +190,21 @@ def on_reviews(col, cfg, progress=None, seed=1):
             t, right = (ids[i] - ids[i - 1]) / 1000 / DAY, ratings[i] > 1
             if h["complete"]:  # where a history is cut off, both would only be guessing
                 p6, p7 = recall_6(w6, gaps[i], st6[0]), fsrs7.retrievability(w7, t, st7)
-                b = sums[next(k for k, (_, end) in enumerate(BUCKETS) if t < end)]
-                b[0] += 1
-                b[1] += right
-                b[2] += p6
-                b[3] += p7
+                log = math.log(max(t, 1 / 86400))
+                for kind in (ALL, ratings[i - 1]) + ((FIRST,) if i == 1 else ()):
+                    b = times[kind].setdefault(math.floor(log / STEP), [0, 0, 0.0, 0.0, 0.0])
+                    b[0] += 1
+                    b[1] += right
+                    b[2] += p6
+                    b[3] += p7
+                    b[4] += log
                 if gaps[i] >= 1:
                     out.reviews += 1
+                    for own, x in zip(percents, (p6, p7)):
+                        b = own.setdefault(min(int(x * 100), 99), [0, 0, 0.0])
+                        b[0] += 1
+                        b[1] += right
+                        b[2] += x
                     out.loss_6 -= math.log(min(max(p6 if right else 1 - p6, 1e-4), 1))
                     out.loss_7 -= math.log(min(max(p7 if right else 1 - p7, 1e-4), 1))
             st6, st7 = step_6(w6, st6, gaps[i], ratings[i]), fsrs7.step(w7, st7, t, ratings[i])
@@ -174,8 +220,14 @@ def on_reviews(col, cfg, progress=None, seed=1):
     scale = total / len(cards) if cards else 1
     for name, due in (("due_6", due_6), ("due_7", due_7)):
         setattr(out, name, [round(sum(due[:d + 1]) * scale) for d in range(31)])
-    out.buckets = [(name, n, right / n, p6 / n, p7 / n) if n else (name, 0, None, None, None)
-                   for (name, _), (n, right, p6, p7) in zip(BUCKETS, sums)]
+    out.times, (out.said_6, out.said_7) = [joined(steps) for steps in times], map(said, percents)
+    same = {}  # decks with the same parameters
+    for did, n in col.db.all("select (case when odid then odid else did end), count() from cards group by 1"):
+        w6, _, deck = of_deck(did)
+        if deck.covered:
+            key = tuple(w6), tuple(deck.params)
+            same[key] = same.get(key, 0) + n
+    out.expected = expected([(n, *key) for key, n in same.items()] or [(1, DEFAULT_6, cfg["params"])])
     if out.reviews:
         out.loss_6 /= out.reviews
         out.loss_7 /= out.reviews

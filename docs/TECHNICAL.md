@@ -143,18 +143,28 @@ retention and maximum interval from Deck Options; the FSRS-7 side uses the setti
 are in the window, saved or not. In collections with more than 20,000 cards it looks at a
 random 20,000.
 
-- **Forgetting a new card:** predicted recall after the first answer, with the parameters of
-  the deck that has the most cards.
-- **Your reviews:** for every answer after a card's first, what each version predicted just
-  before it, averaged by the time since the last answer, next to the share you remembered.
-  The error in the text leaves out same-day answers, which FSRS-6 doesn't predict. If you
-  optimized, those reviews were also trained on, so it isn't an independent test.
+Every graph covers all decks that FSRS-7 schedules, each card with the parameters of its own
+deck. No deck is picked out, so the graphs work the same in every collection.
+
+- **How much you remember:** for every answer after a card's first, what each version
+  predicted just before it, averaged by the time since the last answer, next to the share you
+  remembered. The box beside it shows only the answers after Again, Hard, Good or Easy, or
+  only the first review of new cards. Groups have at least 30 answers and never mix less and
+  more than a day. With fewer than two such groups it shows what each version expects of a new
+  card instead, averaged over the decks by their number of cards, and says so.
+- **How reliable the predictions are:** answers after a day or more, grouped by what was
+  predicted, against the share you remembered. Same-day answers are left out here and in the
+  log loss, because FSRS-6 doesn't predict them.
 - **Cards due in the next 30 days:** the dates each version would give if all review cards
   were rescheduled now, without spreading them out. Later repeats aren't simulated.
 
+If you optimized, the parameters were trained on these same reviews, so this isn't an
+independent test. The text below the graphs says so, and also when only one version was
+optimized.
+
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.3.3`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.4.0`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;

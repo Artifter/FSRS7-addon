@@ -298,6 +298,10 @@ def compare():
         for i in range(3):
             tab.graph.setCurrentIndex(i)
             check(not tab.plot.grab().isNull() and (tab.plot.graph or tab.plot.message), f"graph {i} is drawn")
+        tab.graph.setCurrentIndex(0)
+        for kind in range(tab.kind.count()):
+            tab.kind.setCurrentIndex(kind)
+            check(tab.plot.graph and tab.title.text() and not tab.plot.grab().isNull(), f"kind of answers {kind} is drawn")
         d.reject()
         cards.on_reviews = slowly
         d2, tab2 = open_tab()
