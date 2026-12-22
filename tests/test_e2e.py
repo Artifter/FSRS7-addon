@@ -506,6 +506,54 @@ check(1 in [col.get_card(c).due for c in first_day], "a card due on the collecti
 check(ops.rebuild_states(col, ops.get_config(col), True).moved == 0, "isn't counted as moved again and again")
 print("reschedule all cards OK")
 
+# ------------------------------------------------------------------ one deck, and the effect before it happens
+for fuzz in (True, False):
+    col = new_col()
+    decks = {name: col.decks.id(name) for name in ("A", "A::B", "A::B::C", "A::Bx", "AB", "Off", "a sec")}
+    cfg = dict(ops.DEFAULT_CONFIG, fuzz=fuzz, retention=0.85, onlyListedDecks=True, decks=[
+        {"deck": "A"}, {"deck": "A::B", "retention": 0.95}, {"deck": "AB", "maxInterval": 9}, {"deck": "a sec"}])
+    ops.save_settings(col, cfg)
+    rng = random.Random(fuzz)
+    where = {}
+    for _ in range(240):
+        name = rng.choice(list(decks))
+        cid = review_card(col, decks[name], sorted(((rng.uniform(0.1, 90), rng.choice([1, 2, 3, 3, 4]))
+                          for _ in range(rng.randint(1, 6))), reverse=True), ivl=rng.randint(1, 60), due=col.sched.today + rng.randint(-40, 60))
+        where[cid] = name
+    some = [c for c, name in where.items() if name == "A::B"]
+    col.sched.suspend_cards(some[:3])
+    col.sched.bury_cards(some[3:5])
+    col.sched.set_due_date(some[5:8], "3")
+    f = col.sched.get_or_create_filtered_deck(0)
+    f.config.search_terms[0].search = "cid:" + ",".join(map(str, some[8:11]))
+    col.sched.add_or_update_filtered_deck(f)
+    ops.rebuild_states(col, ops.get_config(col))
+    start, looked = {c: card_row(col, c) for c in where}, []
+    before = col.mod, col.db.all("select * from cards")
+    moves = ops.planned_moves(col, ops.get_config(col), lambda n, total: looked.append(total))
+    check((col.mod, col.db.all("select * from cards")) == before and looked, "looking at the effect changes nothing")
+    check(ops.decks_of_moves(moves) == ["A", "A::B", "A::B::C", "A::Bx", "a sec", "AB"], f"decks to choose from {ops.decks_of_moves(moves)}")
+    day = lambda c: (c.odue if c.odid else c.due) - col.sched.today
+    for within in (None, "A", "A::B", "A::B::C", "AB", "a sec", "Off"):
+        for keep in (False, True):
+            told = ops.effect_of_moves(moves, within, keep)
+            out = ops.rebuild_states(col, ops.get_config(col), True, keep, within=within)
+            mine = [c for c in where if ops.in_deck(where[c], within) and where[c] != "Off" and col.get_card(c).queue != -1]
+            now = {c: (start[c][14] if start[c][15] else start[c][8]) - col.sched.today for c in mine}
+            after = {c: day(col.get_card(c)) for c in mine}
+            check(told.cards == len(mine) and told.now == [sum(d <= h for d in now.values()) for h in (0, 7, 30)], f"now {told}")
+            check(told.after == [sum(d <= h for d in after.values()) for h in (0, 7, 30)], f"{within}: told {told}, happened {out}")
+            check((told.earlier, told.later) == (sum(after[c] < now[c] for c in mine), sum(after[c] > now[c] for c in mine)), "directions")
+            check((told.now[0], told.after[0], told.earlier + told.later) == (out.due_before, out.due_after, out.moved), "as reported afterwards")
+            check(all(card_row(col, c)[1:] == start[c][1:] for c in where if c not in mine), "no other card is touched")
+            check(within == "Off" or told.changed > 5, "something moved")
+            col.undo()
+            check({c: card_row(col, c) for c in where} == start, "undone in one step")
+    ops.rebuild_states(col, ops.get_config(col), True, within="A::B")
+    again = ops.planned_moves(col, ops.get_config(col))
+    check(ops.effect_of_moves(again, "A::B").changed == 0 and ops.effect_of_moves(again, "A").changed > 0, "a moved deck has nothing left to move")
+print("one deck and its effect beforehand OK")
+
 # ------------------------------------------------------------------ the first settings come from Deck Options
 for fsrs in (True, False):
     col = new_col()

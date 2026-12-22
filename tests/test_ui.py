@@ -21,6 +21,8 @@ from aqt import gui_hooks  # noqa: E402
 from aqt.qt import QApplication, QMainWindow, QMenu  # noqa: E402
 
 app = QApplication([])
+hidden = []  # errors in what a click or a signal starts don't stop a test; they count at the end
+sys.excepthook = lambda kind, err, tb: (hidden.append(repr(err)), sys.__excepthook__(kind, err, tb))
 col = Collection(os.path.join(tempfile.mkdtemp(), "c.anki2"))
 
 
@@ -97,7 +99,6 @@ for hook, fn in [
 
 # dialogs build
 addon.RemoveDialog(None, "intro")
-addon.RescheduleDialog(None)
 
 # install, then a card with state
 ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
@@ -729,8 +730,7 @@ col.update_card(broken)
 
 # Reschedule all cards: the dialog, the result, one undo step
 RealReschedule = addon.RescheduleDialog
-addon.RescheduleDialog = lambda parent: types.SimpleNamespace(
-    exec=lambda: True, keep_manual=types.SimpleNamespace(isChecked=lambda: False))
+addon.RescheduleDialog = lambda *a: types.SimpleNamespace(exec=lambda: True, choice=lambda: (None, False))
 results = []
 addon.showInfo = lambda text, **k: results.append(text)
 due = col.get_card(card2).due
@@ -739,6 +739,75 @@ assert "cards moved to their FSRS-7 dates" in results[-1] and "due today or over
 assert col.get_card(card2).due != due and col.undo_status().undo == "Move cards to FSRS-7 dates"
 col.undo()
 assert col.get_card(card2).due == due
+# the window: the effect first, for each deck, and only that deck is moved
+move_module, waiting = sys.modules["fsrs7_sync.move_dialog"], []
+
+
+class Later(SyncQuery):
+    def run_in_background(self, **k):
+        waiting.append(super().run_in_background)
+
+
+move_module.QueryOp = Later
+exam_card = review_card(col.decks.id("Law::Part"))
+addon.run_rebuild()
+
+
+def open_move():
+    global d
+    d = RealReschedule(None, addon.get_config(), addon.SYNC_FIRST)
+    d.exec = lambda: True
+
+
+def numbers():
+    return [[int(c.text()) for c in cells] for cells in d.numbers]
+
+
+open_move()
+assert not d.go.isEnabled() and not d.deck.isEnabled() and d.summary.text().startswith("Calculating") and d.choice() == (None, False)
+waiting.pop()()
+decks = [d.deck.itemText(i) for i in range(d.deck.count())]
+assert decks[0] == "All decks" and decks[-2:] == ["Law", "Law::Part"] and d.go.isEnabled(), decks
+everything = numbers()
+d.deck.setCurrentText("Law")
+assert d.choice() == ("Law", False) and numbers() != everything and "Of 1 review cards" in d.summary.text(), d.summary.text()
+due_now = lambda: col.db.scalar("select count() from cards where type = 2 and queue != -1 and due <= ? and did = ?", col.sched.today,
+                                col.decks.id("Law::Part"))
+assert numbers()[0][0] == due_now()
+told, others = numbers()[0][1], col.db.all("select * from cards where id != ? order by id", exam_card)
+addon.RescheduleDialog = lambda *a: d
+addon.run_reschedule()
+assert due_now() == told and "1 cards of “Law” moved" in results[-1] and f"overdue: {told} (" in results[-1], results[-1]
+assert col.db.all("select * from cards where id != ? order by id", exam_card) == others, "other decks stay as they are"
+open_move()
+waiting.pop()()
+d.deck.setCurrentText("Law::Part")
+assert "already have their FSRS-7 dates" in d.summary.text() and not d.go.isEnabled()
+d.deck.setCurrentIndex(0)
+assert d.go.isEnabled()
+col.sched.set_due_date([exam_card], "5")
+open_move()
+waiting.pop()()
+d.deck.setCurrentText("Law")
+assert d.go.isEnabled()
+d.keep_manual.setChecked(True)
+assert not d.go.isEnabled() and d.choice() == ("Law", True), "a date set by hand can stay"
+open_move()
+d.reject()
+try:
+    waiting.pop()()
+except RuntimeError:
+    pass
+assert d.moves is None and not d.deck.isEnabled(), "closing the window stops the calculation"
+planned, ops.planned_moves = ops.planned_moves, lambda *a: (_ for _ in ()).throw(ValueError("odd"))
+open_move()
+waiting.pop()()
+assert "couldn't be calculated: odd" in d.summary.text() and d.go.isEnabled()
+ops.planned_moves = planned
+col.remove_notes([col.get_card(exam_card).nid])
+addon.run_upkeep()
+addon.RescheduleDialog = lambda *a: types.SimpleNamespace(exec=lambda: True, choice=lambda: (None, False))
+due = col.get_card(card2).due
 mw.progress.want_cancel = lambda: True
 tips.clear()
 addon.run_reschedule()
@@ -937,4 +1006,5 @@ bad = current[:25] + [0] + current[26:]  # was accepted before, and no card got 
 col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=7, params=bad, decks=[{"deck": "Default", "params": bad}]))
 ops.migrate(col)
 assert ops.validate(ops.get_config(col)) is None and ops.get_config(col)["params"] == current[:25] + [0.2] + current[26:]
+assert not hidden, "errors behind clicks:\n" + "\n".join(hidden)
 print("UI OK")

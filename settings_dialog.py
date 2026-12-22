@@ -368,8 +368,8 @@ class SettingsDialog(QDialog):
     def remove_rule(self):
         row = self.table.currentRow()
         if row >= 0:
+            self.table.removeRow(row)  # first: it changes the selection, which looks at the rules
             del self.rules[row]
-            self.table.removeRow(row)
             self.rules_changed()
 
     def drop_params(self):

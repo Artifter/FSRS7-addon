@@ -459,7 +459,79 @@ def _store_state(card, st, last_ms):
     return "changed"
 
 
-def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None):
+def in_deck(name, within):
+    """Is a deck `within` or one of its subdecks? None: every deck."""
+    return within is None or name == within or name.startswith(within + "::")
+
+
+def dates_set_by_hand(col):
+    """Cards whose date was set by hand after their last answer."""
+    return set(col.db.list(
+        "select cid from revlog group by cid having max(id) = max(case when type = 4 then id end)"))
+
+
+def fsrs7_date(cfg, deck, cid, st, last_ms, today, cutoff_ms):
+    """(due day, interval) FSRS-7 gives a review card, counted from its last answer."""
+    ivl = fsrs7.interval(deck.params, st, deck.retention)
+    ivl = min(fuzz_days(ivl, cid) if cfg["fuzz"] else max(1, round(ivl)), deck.max_interval)
+    due = today - max(0, (cutoff_ms - last_ms) // MS_PER_DAY) + ivl
+    return due or 1, ivl  # 0, the collection's first day, would mean "no date" in a filtered deck
+
+
+HORIZONS = (0, 7, 30)  # days from today
+
+
+def planned_moves(col, cfg, progress=None):
+    """What rebuild_states(reschedule=True) would do (reads only): for every card it
+    looks at (deck, date set by hand, days until due now, interval now, both after)."""
+    hists, by_hand = read_histories(col), dates_set_by_hand(col)
+    today, cutoff_ms = col.sched.today, col.sched.day_cutoff * 1000
+    decks = {d.id: (d.name, settings_for(cfg, d.name)) for d in col.decks.all_names_and_ids()}
+    cards = col.db.all(
+        "select id, (case when odid then odid else did end), (case when odid then odue else due end), ivl "
+        "from cards where type = ? and queue != ?", TYPE_REVIEW, QUEUE_SUSPENDED)
+    moves = []
+    for n, (cid, did, old, old_ivl) in enumerate(cards):
+        if progress and n % 200 == 0:
+            progress(n, len(cards))
+        name, deck = decks.get(did) or ("", settings_for(cfg, ""))
+        if cid in hists and deck.covered:
+            h = hists[cid]
+            st = history.replay(fsrs7, deck.params, h)
+            due, ivl = fsrs7_date(cfg, deck, cid, st, h["revs"][-1][0], today, cutoff_ms)
+            moves.append((name, cid in by_hand, old - today, old_ivl, due - today, ivl))
+    return moves
+
+
+def decks_of_moves(moves):
+    """The decks with such cards, and their parents."""
+    found = set()
+    for name in {m[0] for m in moves}:
+        parts = name.split("::")
+        found.update("::".join(parts[:i]) for i in range(1, len(parts) + 1))
+    return sorted(found - {""}, key=lambda name: name.lower().split("::"))
+
+
+def effect_of_moves(moves, within=None, keep_manual=False):
+    """Counts for a deck: cards, earlier, later, changed, and now/after: how many are
+    due by each of HORIZONS."""
+    out = SimpleNamespace(cards=0, earlier=0, later=0, changed=0, now=[0] * len(HORIZONS), after=[0] * len(HORIZONS))
+    for name, by_hand, old, old_ivl, due, ivl in moves:
+        if not in_deck(name, within):
+            continue
+        if by_hand and keep_manual:
+            due, ivl = old, old_ivl
+        out.cards += 1
+        out.earlier += due < old
+        out.later += due > old
+        out.changed += (due, ivl) != (old, old_ivl)
+        for i, days in enumerate(HORIZONS):
+            out.now[i] += old <= days
+            out.after[i] += due <= days
+    return out
+
+
+def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None, within=None):
     """Replay every card's history with FSRS-7 into customData. One undo step.
 
     `reschedule`: also give review cards FSRS-7's interval, counted from their last
@@ -467,22 +539,21 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None)
     interval is over by then is overdue by exactly that much. Suspended cards keep
     their dates. The review log isn't touched.
     `keep_manual`: except cards whose date was set by hand after their last answer.
+    `within`: only the cards of this deck and its subdecks.
     `progress(done, total)` may raise to cancel: nothing is written before the end."""
     hists = read_histories(col)
     deck_names = {d.id: d.name for d in col.decks.all_names_and_ids()}
     today, cutoff_ms = col.sched.today, col.sched.day_cutoff * 1000
-    by_hand = set()
-    if reschedule and keep_manual:
-        by_hand = set(col.db.list(
-            "select cid from revlog group by cid having max(id) = max(case when type = 4 then id end)"))
+    by_hand = dates_set_by_hand(col) if reschedule and keep_manual else set()
     out = SimpleNamespace(count=0, skipped=0, moved=0, kept=0, due_before=0, due_after=0)
     changed = {}
     for n, (cid, h) in enumerate(hists.items()):
         if progress and n % 200 == 0:
             progress(n, len(hists))
         card = col.get_card(cid)
-        deck = settings_for(cfg, deck_names.get(card.odid or card.did, ""))
-        if not deck.covered:
+        name = deck_names.get(card.odid or card.did, "")
+        deck = settings_for(cfg, name)
+        if not deck.covered or not in_deck(name, within):
             continue
         st, last = history.replay(fsrs7, deck.params, h), h["revs"][-1][0]
         stored = _store_state(card, st, last)
@@ -498,20 +569,17 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None)
         if cid in by_hand:
             out.kept += 1
         else:
-            ivl = fsrs7.interval(deck.params, st, deck.retention)
-            ivl = min(fuzz_days(ivl, cid) if cfg["fuzz"] else max(1, round(ivl)), deck.max_interval)
-            due = today - max(0, (cutoff_ms - last) // MS_PER_DAY) + ivl
-            due = due or 1  # 0, the collection's first day, would mean "no date" in a filtered deck
+            due, ivl = fsrs7_date(cfg, deck, cid, st, last, today, cutoff_ms)
             if (old, card.ivl) != (due, ivl):
                 setattr(card, field, due)
                 card.ivl = ivl
                 changed[cid] = card
-                out.moved += 1
+                out.moved += old != due
         out.due_after += getattr(card, field) <= today
 
     # cards whose history no longer counts (e.g. reset to new) lose stale states
     for card in cards_with_states(col):
-        if card.id not in hists and strip_card_keys(card):
+        if card.id not in hists and in_deck(deck_names.get(card.odid or card.did, ""), within) and strip_card_keys(card):
             changed[card.id] = card
             out.count += 1
 

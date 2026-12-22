@@ -20,6 +20,7 @@ from aqt.qt import (
 
 from . import collection_ops as ops
 from . import helper_compat, log_snapshot, names, optimizer, settings_record, training
+from .move_dialog import RescheduleDialog
 from .settings_dialog import SettingsDialog
 
 ADDON_MODULE = __name__
@@ -146,27 +147,8 @@ def on_optimize():
 
 # ---------------------------------------------------------------- rebuild
 
-SYNC_FIRST = ("Sync your other devices before you start: Anki keeps the newer copy of a card changed on\n"
+SYNC_FIRST = ("Sync your other devices before you start: Anki keeps the newer copy of a card changed on "
               "two devices, so answers given elsewhere and not yet synced would be overridden.")
-
-
-class RescheduleDialog(QDialog):
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setWindowTitle(names.MOVE)
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(
-            "Gives every review card the interval FSRS-7 would have chosen at its last answer.\n"
-            "Cards can become due earlier or later than now. Edit › Undo reverts it.\n\n"
-            "New, learning and suspended cards keep their dates, and so do decks FSRS-7 isn't used for.\n\n"
-            + SYNC_FIRST + "\n"))
-        self.keep_manual = QCheckBox("Keep dates I set by hand (Set due date)")
-        lay.addWidget(self.keep_manual)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Move cards")
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
 
 
 def blocked_while_off():
@@ -180,19 +162,20 @@ def blocked_while_off():
 def run_reschedule():
     if blocked_by_newer_version() or blocked_while_off():
         return
-    d = RescheduleDialog(mw)
+    d = RescheduleDialog(mw, get_config(), SYNC_FIRST)
     if d.exec():
-        rebuild(reschedule=True, keep_manual=d.keep_manual.isChecked())
+        deck, keep_manual = d.choice()
+        rebuild(reschedule=True, keep_manual=keep_manual, within=deck)
 
 
 def run_rebuild():
     if not blocked_by_newer_version() and not blocked_while_off() and askUser(
             "Calculate what FSRS-7 knows about every card again from your review history?\n\nThis is only needed "
-            f"if “{names.CHECK}” finds a problem. Due dates don't change. Edit › Undo reverts it.\n\n" + SYNC_FIRST.replace("\n", " ")):
+            f"if “{names.CHECK}” finds a problem. Due dates don't change. Edit › Undo reverts it.\n\n" + SYNC_FIRST):
         rebuild()
 
 
-def rebuild(reschedule=False, keep_manual=False):
+def rebuild(reschedule=False, keep_manual=False, within=None):
     cfg = get_config()
     if not ops.installed_in_collection(mw.col):
         ops.save_settings(mw.col, cfg)  # first use: switch the scheduler on as well
@@ -200,8 +183,8 @@ def rebuild(reschedule=False, keep_manual=False):
 
     def done(out):
         if reschedule:
-            msg = (f"{out.moved:,} cards moved to their FSRS-7 dates.\n\n"
-                   f"Review cards due today or overdue: {out.due_after} (before: {out.due_before}).")
+            msg = (f"{out.moved:,} cards{f' of “{within}”' if within else ''} moved to their FSRS-7 dates.\n\n"
+                   f"Review cards due today or overdue: {out.due_after:,} (before: {out.due_before:,}).")
             if out.kept:
                 msg += f"\n{out.kept} cards kept the date you set by hand."
         else:
@@ -227,7 +210,7 @@ def rebuild(reschedule=False, keep_manual=False):
         else:
             showWarning(f"No card was changed: {err}")
 
-    CollectionOp(mw, lambda col: ops.rebuild_states(col, cfg, reschedule, keep_manual, progress)).success(
+    CollectionOp(mw, lambda col: ops.rebuild_states(col, cfg, reschedule, keep_manual, progress, within)).success(
         done).failure(failed).run_in_background()
 
 
@@ -818,7 +801,7 @@ def setup_menu():
     for label, fn, tip in [
         (names.SETTINGS + "…", on_settings, "Desired retention, single decks, and FSRS-6 and FSRS-7 compared in graphs"),
         (names.ADAPT + "…", on_optimize, "FSRS-7 learns from your reviews. Once a month is enough. Due dates stay."),
-        (names.MOVE + "…", run_reschedule, "Your existing cards get the dates FSRS-7 would choose. Can be undone."),
+        (names.MOVE + "…", run_reschedule, "Your existing cards get the dates FSRS-7 would choose. Shows the effect first. Can be undone."),
         (names.CHECK, run_check, "Is everything right, and why are these cards due? Changes nothing."),
         (None, None, None),
         (names.SWITCH_ON, on_switch, "Everything is kept while FSRS-7 is off"),

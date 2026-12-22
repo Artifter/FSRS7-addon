@@ -74,7 +74,11 @@ change*. If that day has passed, the card is overdue by exactly that much. Inter
 are spread out a little unless you switched that off. New, learning and suspended
 cards keep their dates. Only the interval and due date change; nothing is added to
 the review log, and it is one undo step. Dates set with *Set due date* are kept if you
-tick that option.
+tick that option. A chosen deck includes its subdecks, and other decks aren't touched.
+
+The window calculates every card's new date before anything is written, with the same
+function that then moves them, so the numbers it shows are exact. Daily limits in Deck
+Options aren't taken into account.
 
 ## Settings and sync
 Anki doesn't merge settings. The collection that was changed last replaces all
@@ -136,7 +140,7 @@ random 20,000.
 
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.2.0`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.3.0`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;

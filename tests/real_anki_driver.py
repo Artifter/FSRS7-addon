@@ -308,9 +308,35 @@ def compare():
             cards.on_reviews = calculate
             check(stopped == [True] and tab2.result is None, "closing the window stops the calculation")
             check((mw.col.mod, mw.col.undo_status().last_step) == before, "comparing changes nothing")
-            broken()
+            move_window()
         step(closed, 2500)
     step(drawn, 2000)
+
+
+def move_window():
+    """"Move my cards": the window shows the effect, and that is what happens."""
+    said, state = [], mw.col.mod
+    addon.showInfo = lambda text, **k: said.append(text)
+    d = addon.RescheduleDialog(mw, addon.get_config(), addon.SYNC_FIRST)
+    d.show()
+    due = lambda: mw.col.db.scalar("select count() from cards where type = 2 and queue != -1 and due <= ?", mw.col.sched.today)
+
+    def ready():
+        check(d.go.isEnabled() and d.deck.count() > 1 and mw.col.mod == state, f"the effect is shown: {d.summary.text()}")
+        now, after = (int(c.text().replace(",", "")) for c in d.numbers[0])
+        check(now == due() and d.height() >= d.layout().totalHeightForWidth(d.width()), f"due now {now} {due()}, the text has room")
+        d.deck.setCurrentIndex(1)
+        deck, keep = d.choice()
+        after = int(d.numbers[0][1].text().replace(",", ""))
+        d.accept()
+        addon.rebuild(reschedule=True, keep_manual=keep, within=deck)
+
+        def moved():
+            check(said and f"overdue: {after:,} (before: {now:,})" in said[0] and due() == after, f"as shown before: {after} {due()} {said}")
+            mw.undo()
+            step(lambda: (check(due() == now, "undone"), broken()), 1500)
+        step(moved, 2500)
+    step(ready, 2000)
 
 
 def broken():

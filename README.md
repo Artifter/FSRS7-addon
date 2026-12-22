@@ -35,6 +35,8 @@ It is also more accurate. Prediction error (log loss, lower is better) for about
 2. In **Tools › FSRS-7 Sync**, choose **Adapt FSRS-7 to my memory (optimize)…**. It
    learns from your reviews, which takes seconds. (**Settings… › Optimizer** can do it too.)
 3. Sync all your devices, then choose **Move my cards to FSRS-7 dates (reschedule)…**.
+   It first shows how many cards would be due today and in the next weeks, and you can
+   start with a single deck.
 4. Sync again.
 
 The add-on starts with the **desired retention** and **maximum interval** from your
