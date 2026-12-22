@@ -32,16 +32,19 @@ It is also more accurate. Prediction error (log loss, lower is better) for about
    [latest release](https://github.com/Artifter/FSRS7-addon/releases/latest) (or build it
    with `./build.sh`), open it to install, and restart Anki. Update it the same way;
    your settings stay.
-2. In **Tools › FSRS-7 Sync**, choose **Optimize parameters…** to fit FSRS-7 to
-   your reviews. This takes seconds.
-3. Sync all your devices, then choose **Reschedule all cards…** to move your existing
-   cards to FSRS-7 dates.
+2. In **Tools › FSRS-7 Sync**, choose **Adapt FSRS-7 to my memory (optimize)…**. It
+   learns from your reviews, which takes seconds.
+3. Sync all your devices, then choose **Move my cards to FSRS-7 dates (reschedule)…**.
 4. Sync again.
 
 The add-on starts with the **desired retention** and **maximum interval** from your
-Deck Options. From then on, change them in the add-on's **Settings…**, and use
-*Reschedule all cards* to apply a change to existing cards. Single decks can have
-their own values, for example a shorter maximum before an exam.
+Deck Options. From then on, change them in the add-on's **Settings…**, and repeat
+step 3 to apply a change to existing cards. Single decks can have their own values,
+for example a shorter maximum before an exam.
+
+**See the difference first:** **Settings… › Compare with FSRS-6** shows how fast you
+forget according to both, which one predicted your past reviews better, and how many
+cards would come due over the next 30 days. It changes nothing.
 
 ## Good to know
 - **Most interval options in Deck Options stop applying:** desired retention,
@@ -68,11 +71,11 @@ their own values, for example a shorter maximum before an exam.
 Your notes, past reviews and Anki's own FSRS data are never changed, so you can go
 back at any time:
 
-1. **Tools › FSRS-7 Sync › Remove FSRS-7 from collection…**, then sync all your
+1. **Tools › FSRS-7 Sync › Remove FSRS-7 completely…**, then sync all your
    devices before you study on them or delete the add-on.
 2. In Deck Options, optimize FSRS, tick **Reschedule cards on change** and save.
 
-To stop only for a while, use **Pause**.
+To stop only for a while, use **Switch FSRS-7 off for now…**.
 
 ## More
 [Technical details](docs/TECHNICAL.md): what is stored, how syncing stays safe, the

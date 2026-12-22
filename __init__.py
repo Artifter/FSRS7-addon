@@ -3,7 +3,7 @@
 The FSRS-7 maths and your settings live in the collection's custom scheduling
 script, which syncs and which AnkiDroid and AnkiMobile run too; each card's
 FSRS-7 state lives in its customData. See collection_ops.py for exactly what is
-written, and "Remove FSRS-7 from collection" for taking it all out again.
+written, and "Remove FSRS-7 completely" for taking it all out again.
 
 Copyright (C) 2026 Artifter. License: GNU AGPL, version 3 or later (see LICENSE).
 """
@@ -19,7 +19,7 @@ from aqt.qt import (
 )
 
 from . import collection_ops as ops
-from . import helper_compat, log_snapshot, optimizer, settings_record
+from . import helper_compat, log_snapshot, names, optimizer, settings_record
 from .settings_dialog import SettingsDialog
 
 ADDON_MODULE = __name__
@@ -69,7 +69,8 @@ def blocked_by_newer_version():
 NEWER_ELSEWHERE = (
     "Another computer set up this collection with a newer version of FSRS-7 Sync. Please update the "
     "add-on on this computer too.\n\nUntil then your cards are still scheduled with FSRS-7, but this "
-    "computer can't change its settings, optimize, or repair card data. Pause and Remove still work.")
+    "computer can't change its settings, optimize, or repair card data. Switching FSRS-7 off and "
+    "removing it still work.")
 
 
 # ---------------------------------------------------------------- settings
@@ -104,7 +105,9 @@ def on_optimize():
     shared = ("All decks without their own parameters" if any("params" in r for r in cfg["decks"])
               else "The decks listed in Settings" if cfg["onlyListedDecks"] else "All decks")
     targets = [shared] + [r["deck"] for r in cfg["decks"]]
-    target, ok = QInputDialog.getItem(mw, "FSRS-7 optimizer", "Optimize parameters for:", targets, 0, False)
+    target, ok = QInputDialog.getItem(
+        mw, names.ADAPT, "FSRS-7 learns from your past reviews how fast you forget.\n\nUse the reviews of:",
+        targets, 0, False)
     if not ok:
         return
     is_global = target == targets[0]
@@ -163,7 +166,7 @@ def on_optimize():
         remember_settings()
         showInfo(f"New FSRS-7 parameters saved for {target} (log loss {before:.4f} → {after:.4f}, "
                  f"{used}).\n\nYour next answers use them. Cards that are already scheduled keep their "
-                 "dates; Reschedule all cards moves them too.")
+                 f"dates. To move them too, use “{names.MOVE}”.")
         run_upkeep(thorough=True)  # the cards' states follow the parameters
 
     def failed(err):
@@ -185,7 +188,7 @@ SYNC_FIRST = ("Sync your other devices before you start: Anki keeps the newer co
 class RescheduleDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Reschedule all cards with FSRS-7")
+        self.setWindowTitle(names.MOVE)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
             "Gives every review card the interval FSRS-7 would have chosen at its last answer.\n"
@@ -195,7 +198,7 @@ class RescheduleDialog(QDialog):
         self.keep_manual = QCheckBox("Keep dates I set by hand (Set due date)")
         lay.addWidget(self.keep_manual)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Reschedule")
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Move cards")
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -205,7 +208,7 @@ def blocked_while_off():
     """While FSRS-7 is off or removed, its data shouldn't come back by the side door."""
     if get_config()["enabled"]:
         return False
-    showInfo("FSRS-7 is off. Choose Resume FSRS-7 scheduling first.")
+    showInfo(f"FSRS-7 is off. Choose “{names.SWITCH_ON}” first.")
     return True
 
 
@@ -219,8 +222,8 @@ def run_reschedule():
 
 def run_rebuild():
     if not blocked_by_newer_version() and not blocked_while_off() and askUser(
-            "Recompute every reviewed card's FSRS-7 state from its review history?\n\nDue dates don't "
-            "change. Edit › Undo reverts it.\n\n" + SYNC_FIRST.replace("\n", " ")):
+            "Calculate what FSRS-7 knows about every card again from your review history?\n\nThis is only needed "
+            f"if “{names.CHECK}” finds a problem. Due dates don't change. Edit › Undo reverts it.\n\n" + SYNC_FIRST.replace("\n", " ")):
         rebuild()
 
 
@@ -232,12 +235,12 @@ def rebuild(reschedule=False, keep_manual=False):
 
     def done(out):
         if reschedule:
-            msg = (f"{out.moved} cards rescheduled with FSRS-7.\n\n"
+            msg = (f"{out.moved:,} cards moved to their FSRS-7 dates.\n\n"
                    f"Review cards due today or overdue: {out.due_after} (before: {out.due_before}).")
             if out.kept:
                 msg += f"\n{out.kept} cards kept the date you set by hand."
         else:
-            msg = f"FSRS-7 states rebuilt for {out.count} cards."
+            msg = f"FSRS-7 data repaired: {out.count:,} cards updated."
         if out.skipped:
             msg += f"\n{out.skipped} cards have no room for their FSRS-7 state (customData of another add-on)."
         showInfo(msg + "\n\nSync to send the changes to your other devices.")
@@ -250,7 +253,7 @@ def rebuild(reschedule=False, keep_manual=False):
             raise optimizer.Cancelled()
         if time.time() - shown > 0.25:
             shown = time.time()
-            label = f"{'Rescheduling' if reschedule else 'Rebuilding'} with FSRS-7… {cards:,} of {total:,} cards"
+            label = f"{'Moving your cards' if reschedule else 'Repairing FSRS-7 data'}… {cards:,} of {total:,} cards"
             mw.taskman.run_on_main(lambda: mw.progress.update(label=label, value=cards, max=total))
 
     def failed(err):
@@ -271,7 +274,7 @@ def check_report(out):
     if out.wrong:
         out.problems.append(f"{out.wrong:,} cards have an FSRS-7 state that doesn't fit their review history.")
     if out.missing or out.wrong:
-        out.problems.append("Rebuild memory states from history fixes that.")
+        out.problems.append(f"“{names.REPAIR}” fixes that.")
     if out.problems:
         lines += ["PROBLEMS"] + out.problems
     else:
@@ -294,7 +297,7 @@ def check_report(out):
                   "Your daily limits can hide some of these cards."]
     if early:
         lines += ["", f"{early:,} of the reviews are due earlier than FSRS-7 would show them: their date was set by "
-                  "Anki or by hand. Reschedule all cards changes that."]
+                  f"Anki or by hand. “{names.MOVE}” changes that."]
     return "\n".join(lines)
 
 
@@ -320,19 +323,19 @@ def on_resume():
 
 
 def on_pause():
-    if askUser("Pause FSRS-7? Anki's own scheduler takes over on every device after the next sync. "
-               "The FSRS-7 card states are kept, so you can resume later."):
+    if askUser("Switch FSRS-7 off for now? Anki's own scheduler takes over on every device after the next "
+               "sync. Everything is kept, so you can switch it on again at any time."):
         prepare_change()
         ops.pause(mw.col, undoable=True)
         remember_settings()
         mw.update_undo_actions()
-        tooltip("FSRS-7 paused.")
+        tooltip("FSRS-7 is off. Sync to turn it off on your other devices.")
 
 
 class RemoveDialog(QDialog):
     def __init__(self, parent, intro=""):
         super().__init__(parent)
-        self.setWindowTitle("Remove FSRS-7 from collection")
+        self.setWindowTitle(names.REMOVE)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
             (intro + "\n\n" if intro else "") +
@@ -399,9 +402,8 @@ def wrap_toggle_enabled():
         disabling = enable is False or (enable is None and mgr.addon_meta(module).enabled)
         if module == addon_id() and disabling and _has_traces():
             if askUser("Disabling FSRS-7 Sync doesn't stop FSRS-7: its scheduler lives in your "
-                       "collection and runs on every device.\n\nPause FSRS-7 scheduling now too? "
-                       "(Card states are kept. To take everything out, use Tools › FSRS-7 Sync › "
-                       "Remove FSRS-7 from collection.)"):
+                       "collection and runs on every device.\n\nSwitch FSRS-7 off now too? "
+                       f"(Everything is kept. To take it out, use Tools › FSRS-7 Sync › “{names.REMOVE}”.)"):
                 ops.pause(mw.col)
                 remember_settings()
         return original(module, enable)
@@ -415,7 +417,7 @@ def show_card_info(card, parent=None):
     info = ops.card_fsrs7_info(mw.col, card)
     if info is None:
         showInfo("This card has no FSRS-7 state yet (it gets one on its next answer, "
-                 "or run Tools › FSRS-7 Sync › Rebuild memory states).", parent=parent)
+                 f"or with Tools › FSRS-7 Sync › “{names.REPAIR}”).", parent=parent)
         return
     showInfo(
         "<b>FSRS-7</b><br>"
@@ -830,43 +832,54 @@ def on_profile_open():
 
 def on_undo(changes):
     if _session["settled"]:
-        remember_settings()  # undoing Pause or Remove is a change made here too
+        remember_settings()  # undoing "Switch off" or "Remove" is a change made here too
+
+
+def is_on():
+    return mw.col is not None and get_config()["enabled"] and ops.installed_in_collection(mw.col)
+
+
+def on_switch():
+    on_pause() if is_on() else on_resume()
 
 
 def setup_menu():
     menu = QMenu("FSRS-7 Sync", mw)
+    menu.setToolTipsVisible(True)  # not on a Mac: its menus don't show them
     status = QAction("", mw)
     status.setEnabled(False)
     menu.addAction(status)
-
-    def show_status():
-        cfg = get_config() if mw.col else {}
-        on = mw.col and cfg["enabled"] and ops.installed_in_collection(mw.col)
-        text = _answers["status"] if on else "FSRS-7 is off"
-        if on and _answers["failed"] > 1:
-            text += f" · {_answers['failed']} since Anki started"
-        status.setText(text)
-
-    menu.aboutToShow.connect(show_status)
     menu.addSeparator()
-    for label, fn in [
-        ("Settings…", on_settings),
-        ("Optimize parameters…", on_optimize),
-        ("Reschedule all cards…", run_reschedule),
-        ("Check my cards", run_check),
-        (None, None),
-        ("Resume FSRS-7 scheduling", on_resume),
-        ("Pause FSRS-7 scheduling", on_pause),
-        ("Remove FSRS-7 from collection…", on_remove),
-        (None, None),
-        ("Rebuild memory states from history…", run_rebuild),
+    for label, fn, tip in [
+        (names.SETTINGS + "…", on_settings, "Desired retention, single decks, and FSRS-6 and FSRS-7 compared in graphs"),
+        (names.ADAPT + "…", on_optimize, "FSRS-7 learns from your reviews. Once a month is enough. Due dates stay."),
+        (names.MOVE + "…", run_reschedule, "Your existing cards get the dates FSRS-7 would choose. Can be undone."),
+        (names.CHECK, run_check, "Is everything right, and why are these cards due? Changes nothing."),
+        (None, None, None),
+        (names.SWITCH_ON, on_switch, "Everything is kept while FSRS-7 is off"),
+        (names.REMOVE + "…", on_remove, "Takes everything out of your collection; Anki goes on with FSRS-6"),
+        (None, None, None),
+        (names.REPAIR + "…", run_rebuild, f"Only needed if “{names.CHECK}” finds a problem"),
     ]:
         if label is None:
             menu.addSeparator()
             continue
         a = QAction(label, mw)
+        a.setToolTip(tip)
         a.triggered.connect(lambda _=False, f=fn: f())
         menu.addAction(a)
+        if fn is on_switch:
+            switch = a
+
+    def show_state():
+        on = is_on()
+        text = _answers["status"] if on else "FSRS-7 is off"
+        if on and _answers["failed"] > 1:
+            text += f" · {_answers['failed']} since Anki started"
+        status.setText(text)
+        switch.setText(names.SWITCH_OFF + "…" if on else names.SWITCH_ON)
+
+    menu.aboutToShow.connect(show_state)
     mw.form.menuTools.addMenu(menu)
 
 

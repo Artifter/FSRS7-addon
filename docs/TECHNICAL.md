@@ -32,13 +32,13 @@ for the formulas. `fsrs7.py` and `fsrs7_core.js` are ports of fsrs-rs's `model_v
 
 ## Settings
 Saved in the collection, so they sync. **Schedule with FSRS-7** off does the same as
-Pause.
+**Switch FSRS-7 off for now** in the menu.
 
 - **Decks:** a rule covers its subdecks, and the closest rule wins. Values left at
   "Same as all" follow the General tab. Rules remember the deck's id and follow
   renames; a deck renamed on a phone is updated when a computer with the add-on
   syncs, which then syncs once more to tell the phone.
-- **Own parameters:** list the deck, then pick it in *Optimize parameters…*.
+- **Own parameters:** list the deck, then pick it in *Adapt FSRS-7 to my memory*.
 - **"Ignore cards reviewed before"** in Deck Options is respected, for training and
   for card states.
 - **Shortest learning delay** (60 s) only matters while FSRS-7 chooses the learning
@@ -63,10 +63,10 @@ undo history stays.
 When two devices changed the same card, Anki keeps the copy with the newer
 modification time. These automatic writes therefore only move that time one second
 past its previous value, so an answer from a device that hasn't synced yet always
-wins. **Reschedule all cards**, **Rebuild** and **Remove** save normally and can be
+wins. **Move my cards**, **Repair** and **Remove** save normally and can be
 undone, so sync your other devices before using them.
 
-## Reschedule all cards
+## Moving cards to FSRS-7 dates (reschedule)
 Every review card gets the interval FSRS-7 would have chosen at its last answer, and
 is due that many days after it, as with FSRS Helper or Anki's *Reschedule cards on
 change*. If that day has passed, the card is overdue by exactly that much. Intervals
@@ -78,7 +78,7 @@ tick that option.
 ## Settings and sync
 Anki doesn't merge settings. The collection that was changed last replaces all
 settings on the other side, including the FSRS-7 script. A phone used before it has
-synced can therefore bring older settings back, or FSRS-7 itself after Pause or Remove.
+synced can therefore bring older settings back, or FSRS-7 itself after it was switched off or removed.
 
 - **Noticing it:** every change gets an id, and the settings list the changes they are
   built on. Each computer keeps a copy in `user_files`. If a sync brings settings its
@@ -93,8 +93,8 @@ add-on, remove its block from the custom scheduling field as described above.
 
 ## Several computers
 The synced script carries a version number. A computer with an older add-on doesn't
-replace a newer script: it asks you to update, and until then only Pause and Remove
-work there. Versions before 21 December 2026 don't know about this, so update every
+replace a newer script: it asks you to update, and until then only switching
+FSRS-7 off and removing it work there. Versions before 21 December 2026 don't know about this, so update every
 computer once.
 
 ## FSRS Helper
@@ -113,9 +113,25 @@ It trains on the cards that will use the parameters: not on decks with their own
 decks FSRS-7 isn't used for, not on suspended cards (as in Anki), and not on the
 reviews of deleted cards, which Anki keeps in its log.
 
+## Comparison with FSRS-6
+**Settings… › Compare with FSRS-6** only reads. `comparison.py` calculates and `charts.py`
+draws. The FSRS-6 side is a port of fsrs-rs's `model_v6.rs` with the parameters, desired
+retention and maximum interval from Deck Options; the FSRS-7 side uses the settings as they
+are in the window, saved or not. In collections with more than 20,000 cards it looks at a
+random 20,000.
+
+- **Forgetting a new card:** predicted recall after the first answer, with the parameters of
+  the deck that has the most cards.
+- **Your reviews:** for every answer after a card's first, what each version predicted just
+  before it, averaged by the time since the last answer, next to the share you remembered.
+  The error in the text leaves out same-day answers, which FSRS-6 doesn't predict. If you
+  optimized, those reviews were also trained on, so it isn't an independent test.
+- **Cards due in the next 30 days:** the dates each version would give if all review cards
+  were rescheduled now, without spreading them out. Later repeats aren't simulated.
+
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.0.1`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.1.0`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;
@@ -127,6 +143,7 @@ python tests/test_math.py .            # model and optimizer against fsrs-rs
 python tests/test_history.py .         # review-log rules
 python tests/test_log_snapshot.py .    # noticing edited histories
 node   tests/test_script.js .          # the scheduler script on its own
+python tests/test_comparison.py .      # FSRS-6 side against Anki's own, and the averages
 python tests/test_e2e.py .             # real Anki backend, install to removal
 python tests/test_sync_conflict.py .   # two devices and Anki's sync server
 python tests/replay_check.py . DATA    # replay review logs, check every decision

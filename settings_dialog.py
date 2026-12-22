@@ -7,6 +7,8 @@ from aqt.qt import (
 from aqt.utils import showWarning
 
 from . import collection_ops as ops
+from . import names
+from .charts import ComparisonTab
 
 SHARED = "Same as all"
 COL_DECK, COL_RETENTION, COL_MAX, COL_PARAMS = range(4)
@@ -64,7 +66,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.cfg, self.deck_names = dict(cfg), sorted(deck_names)
         self.setWindowTitle("FSRS-7 Sync settings")
-        self.resize(620, 480)
+        self.resize(660, 520)
 
         self.enabled = _check("Schedule with FSRS-7", cfg["enabled"])
         self.retention = _percent(cfg["retention"])
@@ -113,7 +115,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(self.table)
         lay.addLayout(buttons)
         lay.addWidget(_note("Settings also apply to subdecks. Listed decks can get their own parameters "
-                            "with Optimize parameters…"))
+                            f"with “{names.ADAPT}”."))
 
         tabs = QTabWidget()
         tabs.addTab(_tab(
@@ -126,9 +128,14 @@ class SettingsDialog(QDialog):
         tabs.addTab(_tab(
             self.penalties, ("Reviews to use at most:", self.max_reviews),
             ("Passes over the data at most:", self.epochs),
-            _note("The 34 FSRS-7 parameters for all decks. Optimize parameters… fills these in."),
+            _note(f"The 34 FSRS-7 parameters for all decks. “{names.ADAPT}” fills these in."),
             self.params, defaults,
         ), "Optimizer")
+        self.comparison = ComparisonTab(self.value)
+        tabs.addTab(self.comparison, "Compare with FSRS-6")
+        # it calculates only when it is looked at
+        tabs.currentChanged.connect(lambda i: tabs.widget(i) is self.comparison and self.comparison.refresh())
+        self.finished.connect(lambda _: self.comparison.stop())
 
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         box.accepted.connect(self.accept)

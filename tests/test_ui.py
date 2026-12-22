@@ -76,7 +76,8 @@ ops = addon.ops
 # menu and hooks are registered
 menu = mw.form.menuTools.actions()[-1].menu()
 labels = [a.text() for a in menu.actions() if a.text()]
-assert "Remove FSRS-7 from collection…" in labels and "Pause FSRS-7 scheduling" in labels, labels
+assert labels == ["Settings…", "Adapt FSRS-7 to my memory (optimize)…", "Move my cards to FSRS-7 dates (reschedule)…", "Check my cards",
+                  "Switch FSRS-7 on", "Remove FSRS-7 completely…", "Repair FSRS-7 data…"], labels
 for hook, fn in [
     (gui_hooks.addons_dialog_will_delete_addons, addon.on_addons_will_delete),
     (gui_hooks.profile_did_open, addon.on_profile_open),
@@ -339,10 +340,106 @@ assert len(problems) == 3 and d.result() == 0, "a mistake keeps the form open"
 d.params.setPlainText(json.dumps(own))
 d.accept()
 assert len(problems) == 3 and d.result() == 1 and d.value()["params"] == own
+
+# ------------------------------------------------------------------ comparing FSRS-6 and FSRS-7
+charts, comparison = sys.modules["fsrs7_sync.charts"], sys.modules["fsrs7_sync.comparison"]
+waiting = []
+
+
+class LaterQuery(SyncQuery):
+    def run_in_background(self, **k):
+        waiting.append(super().run_in_background)
+
+
+charts.QueryOp = LaterQuery
+result = comparison.on_reviews(col, ops.DEFAULT_CONFIG)
+result.cards, result.reviews, result.loss_6, result.loss_7, result.default_6 = 1000, 800, 0.35, 0.33, 0
+result.buckets = [(b[0], n, 0.9, 0.95, 0.91) if n >= 10 else (b[0], n, 0.0, 0.5, 0.5)
+                  for b, n in zip(result.buckets, (3, 200, 100, 4, 300, 12, 0, 9))]
+result.due_6, result.due_7 = [100 + 7 * d for d in range(31)], [140 + 9 * d for d in range(31)]
+calculated, compute = [], comparison.on_reviews
+comparison.on_reviews = lambda c, cfg, progress: (progress(0, 1), calculated.append(cfg), result)[2]
+fitted = dict(full, onlyListedDecks=False, decks=[], params=own)
+d = addon.SettingsDialog(None, fitted, names)
+tabs, tab = d.findChild(settings_module.QTabWidget), d.comparison
+assert tabs.count() == 4 and tabs.tabText(3) == "Compare with FSRS-6" and not waiting, "nothing is calculated before it is opened"
+tabs.setCurrentIndex(3)
+assert len(waiting) == 1 and tab.plot.graph and "answering Good" in tab.title.text(), "the first graph doesn't wait"
+tab.graph.setCurrentIndex(1)
+assert tab.plot.graph is None and tab.plot.message.startswith("Comparing")
+waiting.pop()()
+g = tab.plot.graph
+assert calculated == [fitted] and [n for _, n in g.ticks] == ["10–60 min", "1–24 h", "1–3 days", "3–7 days", "1–3 weeks"], g.ticks
+assert g.series[0].values == [0.91, 0.91, None, 0.91, 0.91] and g.series[2].values[2] is None, "small groups aren't shown"
+assert "FSRS-7 was closer" in tab.note.text() and "Both were fitted" in tab.note.text(), tab.note.text()
+tab.numbers.setChecked(True)
+assert [tab.table.item(0, c).text() for c in range(4)] == ["10–60 min (200 reviews)", "91%", "95%", "90%"] and tab.table.item(2, 3).text() == "–"
+tab.graph.setCurrentIndex(2)
+assert [tab.table.item(30, c).text() for c in range(3)] == ["within 30 days", "410", "310"] and tab.stack.currentIndex() == 1
+assert "retention differs (FSRS-7 88%, FSRS-6 90%)" in tab.note.text(), tab.note.text()
+tab.numbers.setChecked(False)
+for width in (300, 640, 1500):  # draws at every size, also with the mouse on it
+    tab.plot.resize(width, 240)
+    for i in range(3):
+        tab.graph.setCurrentIndex(i)
+        for x in (0, width // 2, width):
+            at = settings_module.QWidget().mapToGlobal(charts.QPointF(x, 90))
+            tab.plot.mouseMoveEvent(types.SimpleNamespace(position=lambda x=x: charts.QPointF(x, 90), globalPosition=lambda at=at: at))
+            assert tab.plot.at is not None and not tab.plot.grab().isNull()
+assert tab.plot.at == 30, "the last day is found at the right edge"
+# changed settings are compared before they are saved, unchanged ones aren't calculated again
+tabs.setCurrentIndex(0)
+tabs.setCurrentIndex(3)
+assert not waiting
+d.retention.setValue(80)
+tabs.setCurrentIndex(0)
+tabs.setCurrentIndex(3)
+d.retention.setValue(81)
+tabs.setCurrentIndex(0)
+tabs.setCurrentIndex(3)
+assert len(waiting) == 2 and tab.result is None
+try:
+    waiting.pop(0)()
+except RuntimeError as e:
+    assert "outdated" in str(e)  # a calculation for older settings stops
+else:
+    raise AssertionError("an outdated calculation went on")
+waiting.pop()()
+assert calculated[-1]["retention"] == 0.81 and tab.result is result and len(calculated) == 2
+d.params.setPlainText("1, 2")
+tabs.setCurrentIndex(0)
+tabs.setCurrentIndex(3)
+assert tab.plot.message.startswith("Please correct the settings first") and not waiting and tab.result is None
+tab.graph.setCurrentIndex(0)
+assert tab.plot.graph is None, "no graph of settings with a mistake"
+d.params.setPlainText(json.dumps(own))
+tabs.setCurrentIndex(0)
+tabs.setCurrentIndex(3)
+d.reject()
+try:
+    waiting.pop()()
+except RuntimeError:
+    pass
+assert tab.result is None, "closing the window stops the calculation"
+# what it says about fairness, few reviews and one group
+default = dict(fitted, params=ops.DEFAULT_CONFIG["params"])
+for cfg, default_6, words in ((fitted, 900, "FSRS-6 uses its default"), (default, 0, "FSRS-7 still uses its default"), (default, 900, "")):
+    result.default_6 = default_6
+    note = charts.reviews_graph(result, cfg).note
+    assert words in note and ("Not quite fair" in note) == bool(words), note
+result.loss_6 = 0.31
+assert "FSRS-6 was closer" in charts.reviews_graph(result, fitted).note
+result.reviews, result.buckets = 20, result.buckets[1:2]
+tab.plot.show_graph(charts.reviews_graph(result, fitted))
+assert "aren't enough answers" in tab.plot.graph.note and not tab.plot.grab().isNull()
+for most, want in ((0, (1, 1)), (3, (3, 1)), (7, (8, 2)), (375, (400, 100)), (1234, (1500, 500))):
+    assert charts.nice_scale(most) == want, (most, charts.nice_scale(most))
+comparison.on_reviews = compute
+charts.QueryOp = SyncQuery
 if len(sys.argv) > 2:  # screenshots
     d = addon.SettingsDialog(None, dict(full, onlyListedDecks=False), names)
     tabs = d.findChild(settings_module.QTabWidget)
-    for i in range(3):
+    for i in range(4):
         tabs.setCurrentIndex(i)
         d.grab().save(os.path.join(sys.argv[2], f"settings{i}.png"))
 
@@ -370,7 +467,7 @@ addon.on_resume()
 script = col.get_config(ops.SCRIPT_KEY)
 addon.askUser = lambda *a, **k: True
 addon.on_pause()
-assert not ops.installed_in_collection(col) and col.undo_status().undo == "Pause FSRS-7"
+assert not ops.installed_in_collection(col) and col.undo_status().undo == "Switch FSRS-7 off"
 col.undo()
 assert ops.get_config(col)["enabled"] and col.get_config(ops.SCRIPT_KEY) == script
 
@@ -456,8 +553,8 @@ results = []
 addon.showInfo = lambda text, **k: results.append(text)
 due = col.get_card(card2).due
 addon.run_reschedule()
-assert "cards rescheduled with FSRS-7" in results[-1] and "due today or overdue" in results[-1], results
-assert col.get_card(card2).due != due and col.undo_status().undo == "FSRS-7: reschedule all cards"
+assert "cards moved to their FSRS-7 dates" in results[-1] and "due today or overdue" in results[-1], results
+assert col.get_card(card2).due != due and col.undo_status().undo == "Move cards to FSRS-7 dates"
 col.undo()
 assert col.get_card(card2).due == due
 mw.progress.want_cancel = lambda: True
@@ -556,9 +653,13 @@ addon.on_question(col.get_card(many[6]))
 addon.on_answered(reviewer, col.get_card(many[6]), 3)
 assert "isn't one of your FSRS-7 decks" in status() and not any("didn't schedule" in t for t in tips), status()
 save_in_settings(onlyListedDecks=False)
-ops.pause(col)
-assert status() == "FSRS-7 is off"
-addon.on_resume()
+switch = next(a for a in menu.actions() if a.text().startswith("Switch"))
+assert status() and switch.text() == "Switch FSRS-7 off for now…"
+addon.askUser = lambda *a, **k: True
+switch.trigger()
+assert status() == "FSRS-7 is off" and switch.text() == "Switch FSRS-7 on" and not ops.installed_in_collection(col)
+switch.trigger()
+assert ops.installed_in_collection(col) and (status(), switch.text())[1] == "Switch FSRS-7 off for now…"
 
 # ------------------------------------------------------------------ a newer version on another computer
 newer = col.get_config(ops.SCRIPT_KEY).replace(ops.VERSION_LINE + str(ops.SCRIPT_VERSION), ops.VERSION_LINE + "999")

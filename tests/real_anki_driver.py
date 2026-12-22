@@ -2,7 +2,7 @@
 FSRS-7 Sync, answers cards in the real reviewer, writes results to $FSRS7_DRIVER_OUT."""
 import json, os, sys, time, traceback
 from aqt import mw, gui_hooks
-from aqt.qt import QTimer
+from aqt.qt import QTabWidget, QTimer
 
 OUT = os.environ["FSRS7_DRIVER_OUT"]
 R = {"log": [], "fail": []}
@@ -234,8 +234,52 @@ def undo():
         check(not mw.col.db.scalar("select count() from revlog where cid = ?", cid) and before == after and not tips
               and mw.col.undo_status().redo == "Answer Card",
               f"undoing an answer repairs nothing and keeps undo/redo: {tips} {mw.col.undo_status().redo}")
-        broken()
+        compare()
     study("undo me", 3, answered)
+
+
+def compare():
+    """The comparison in Settings calculates in the background and draws; closing the window stops it."""
+    cards = sys.modules["fsrs7_sync.comparison"]
+    calculate, stopped = cards.on_reviews, []
+    before = mw.col.mod, mw.col.undo_status().last_step
+
+    def open_tab():
+        d = addon.SettingsDialog(mw, addon.get_config(), [x.name for x in mw.col.decks.all_names_and_ids()])
+        d.show()
+        tab = d.comparison
+        d.findChild(QTabWidget).setCurrentWidget(tab)
+        return d, tab
+
+    def slowly(col, cfg, progress):
+        time.sleep(1)
+        try:
+            progress(0, 1)
+        except RuntimeError:
+            stopped.append(True)
+            raise
+        return calculate(col, cfg, progress)
+
+    d, tab = open_tab()
+
+    def drawn():
+        check(not isinstance(tab.result, (str, type(None))) and tab.result.cards > 0, f"compared in the background: {tab.result}")
+        for i in range(3):
+            tab.graph.setCurrentIndex(i)
+            check(not tab.plot.grab().isNull() and (tab.plot.graph or tab.plot.message), f"graph {i} is drawn")
+        d.reject()
+        cards.on_reviews = slowly
+        d2, tab2 = open_tab()
+        d2.reject()
+        d2.deleteLater()
+
+        def closed():
+            cards.on_reviews = calculate
+            check(stopped == [True] and tab2.result is None, "closing the window stops the calculation")
+            check((mw.col.mod, mw.col.undo_status().last_step) == before, "comparing changes nothing")
+            broken()
+        step(closed, 2500)
+    step(drawn, 2000)
 
 
 def broken():

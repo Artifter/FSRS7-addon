@@ -76,14 +76,26 @@ def get_config(col):
     return cfg
 
 
+def anki_options(col, did):
+    """What Deck Options say for a deck: its preset, except for a desired retention
+    set for "This deck"."""
+    preset = col.decks.config_dict_for_deck_id(did)
+    own = (col.decks.get(did) or {}).get("desiredRetention")  # in percent
+    return SimpleNamespace(
+        retention=own / 100 if own else preset.get("desiredRetention") or 0.9,
+        max_interval=int(preset.get("rev", {}).get("maxIvl") or 36500),
+        params=preset.get("fsrsParams6") or preset.get("fsrsParams5") or preset.get("fsrsWeights") or [],
+        sm2_retention=preset.get("sm2Retention") or 0.9)
+
+
 def first_config(col):
     """Settings to start with: Deck Options' desired retention and maximum interval,
-    from the preset most cards use, so that switching to FSRS-7 doesn't change how
-    often cards come back. With FSRS off, Anki has no retention to take over."""
+    those that most cards have, so that switching to FSRS-7 doesn't change how often
+    cards come back. With FSRS off, Anki has no retention to take over."""
     cfg, cards = get_config(col), {}
     for did, n in col.db.all("select (case when odid then odid else did end), count() from cards group by 1"):
-        preset = col.decks.config_dict_for_deck_id(did)
-        key = (preset.get("desiredRetention"), preset.get("rev", {}).get("maxIvl"))
+        anki = anki_options(col, did)
+        key = (anki.retention, anki.max_interval)
         cards[key] = cards.get(key, 0) + n
     if cards:
         retention, longest = max(cards, key=cards.get)
@@ -224,7 +236,7 @@ def save_settings(col, cfg, undoable=False, by_user=True, based_on=()):
 
 def pause(col, undoable=False):
     """Stop FSRS-7 scheduling but keep the per-card states."""
-    step = col.add_custom_undo_entry("Pause FSRS-7") if undoable else None
+    step = col.add_custom_undo_entry("Switch FSRS-7 off") if undoable else None
     script = col.get_config(SCRIPT_KEY, "") or ""
     if BEGIN in script:
         col.set_config(SCRIPT_KEY, strip_block(script), undoable=undoable)
@@ -503,7 +515,7 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None)
             changed[card.id] = card
             out.count += 1
 
-    undo = col.add_custom_undo_entry("FSRS-7: reschedule all cards" if reschedule else "FSRS-7: rebuild memory states")
+    undo = col.add_custom_undo_entry("Move cards to FSRS-7 dates" if reschedule else "Repair FSRS-7 data")
     if changed:
         col.update_cards(list(changed.values()))
     out.changes = col.merge_undo_entries(undo)
@@ -555,7 +567,7 @@ def check_collection(col, progress=None):
         if not learning and not review:
             continue
         if home not in anki_retention:
-            anki_retention[home] = col.decks.config_dict_for_deck_id(home).get("desiredRetention")
+            anki_retention[home] = anki_options(col, home).retention
         d = out.decks.setdefault(name, SimpleNamespace(
             learning=0, reviews=0, recall=0.0, early=0, retention=deck.retention, anki_retention=anki_retention[home]))
         d.learning += learning
@@ -811,7 +823,7 @@ def remove_from_collection(col, forget_settings=False, by_user=True):
     """
     changed = [card for card in cards_with_states(col) if strip_card_keys(card)]
 
-    undo = col.add_custom_undo_entry("Remove FSRS-7 Sync from collection")
+    undo = col.add_custom_undo_entry("Remove FSRS-7")
     script = col.get_config(SCRIPT_KEY, "") or ""
     had_script = BEGIN in script
     if had_script:

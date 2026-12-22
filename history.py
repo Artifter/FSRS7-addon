@@ -71,7 +71,7 @@ def card_histories(rows, ignore_before=None):
     ignore_before: {cid: ms} for cards in presets with "Ignore cards reviewed before".
 
     Returns {cid: {"revs": [(id_ms, rating)], "complete": bool, "start_ivl": days,
-    "start_d": difficulty}}.
+    "start_d": difficulty, "start_ease": ease column / 1000}}.
     For an incomplete history the first review is turned into a starting state
     with 90% stability equal to the interval it set (like Anki's SM-2 conversion).
     Only complete histories are used for training.
@@ -91,6 +91,7 @@ def card_histories(rows, ignore_before=None):
             "complete": complete,
             "start_ivl": max(graded[0][3], 1) if not complete else None,
             "start_d": _logged_difficulty(graded[0][4]) if not complete else None,
+            "start_ease": (graded[0][4] or 2500) / 1000 if not complete else None,
         }
     return out
 
