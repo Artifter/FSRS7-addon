@@ -500,6 +500,11 @@ same = [review_card(col, answers=((60, 3), (10, 3)), ivl=5) for _ in range(12)]
 ops.rebuild_states(col, ops.get_config(col), True)
 check(len({col.get_card(c).due for c in same}) > 3, "equal cards are spread out")
 check(ops.rebuild_states(col, ops.get_config(col), True).moved == 0, "a second time moves nothing")
+first_day = [review_card(col, answers=((60, 3), (days, 3)), ivl=5) for days in range(20, 60)]
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fuzz=False))
+ops.rebuild_states(col, ops.get_config(col), True)
+check(1 in [col.get_card(c).due for c in first_day], "a card due on the collection's first day")
+check(ops.rebuild_states(col, ops.get_config(col), True).moved == 0, "isn't counted as moved again and again")
 print("reschedule all cards OK")
 
 # ------------------------------------------------------------------ the first settings come from Deck Options

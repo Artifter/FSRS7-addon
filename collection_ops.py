@@ -489,8 +489,9 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None)
             ivl = fsrs7.interval(deck.params, st, deck.retention)
             ivl = min(fuzz_days(ivl, cid) if cfg["fuzz"] else max(1, round(ivl)), deck.max_interval)
             due = today - max(0, (cutoff_ms - last) // MS_PER_DAY) + ivl
+            due = due or 1  # 0, the collection's first day, would mean "no date" in a filtered deck
             if (old, card.ivl) != (due, ivl):
-                setattr(card, field, due or 1)  # 0 would mean "no date" in a filtered deck
+                setattr(card, field, due)
                 card.ivl = ivl
                 changed[cid] = card
                 out.moved += 1
