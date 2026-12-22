@@ -8,11 +8,12 @@
   // after this block still runs.
   var names4 = ["again", "hard", "good", "easy"];
   var backup = JSON.stringify({ states: states, customData: customData });
-  var label = "";
+  var label = "", card = null;
   try {
-    if (fsrs7Schedule()) label = "FSRS-7 :)";
+    card = fsrs7Schedule();
+    if (card) label = "FSRS-7 \u2713";
   } catch (e) {
-    label = "FSRS-7 :( Anki\u2019s own interval";
+    label = "FSRS-7 \u2717 Anki\u2019s own interval";
     var b = JSON.parse(backup);
     for (var i = 0; i < names4.length; i++) {
       states[names4[i]] = b.states[names4[i]];
@@ -22,6 +23,7 @@
     if (typeof window !== "undefined") window.fsrs7SyncError = String(e); // shown by the add-on
   }
   try {
+    if (card && FSRS7_CONFIG.showDetails) label += "\n" + fsrs7Details(card);
     fsrs7Label(label);
   } catch (e) {} // only decoration: the answer is scheduled all the same
 })();
@@ -39,11 +41,26 @@ function fsrs7Label(text) {
     el = document.createElement("div");
     el.id = "fsrs7-sync-label";
     el.setAttribute("aria-hidden", "true"); // not read out with every card
-    el.style.cssText = "position:fixed;right:8px;bottom:5px;margin:0;font:11px sans-serif;color:inherit;" +
-      "opacity:.45;direction:ltr;pointer-events:none;-webkit-user-select:none;user-select:none";
+    el.style.cssText = "position:fixed;right:8px;bottom:5px;margin:0;font:11px/1.2 sans-serif;color:inherit;" +
+      "opacity:.45;direction:ltr;text-align:right;white-space:pre;pointer-events:none;-webkit-user-select:none;user-select:none";
     document.body.appendChild(el); // outside the card's own text, which Anki replaces
   }
   el.textContent = text;
+}
+
+// The card before this answer, in the style of FSRS Helper: difficulty, long-term
+// and short-term stability. The same numbers as in "FSRS-7 card info".
+function fsrs7Details(card) {
+  if (!card.state) return "New card";
+  function time(days) {
+    var secs = days * 86400;
+    if (secs < 60) return Math.max(1, Math.round(secs)) + "s";
+    if (secs < 3600) return Math.round(secs / 60) + "m";
+    var x = days < 1 ? days * 24 : days < 365 ? days : days / 365;
+    return (x < 10 ? x.toFixed(1) : Math.round(x)) + (days < 1 ? "h" : days < 365 ? "d" : "y");
+  }
+  var two = FSRS7.apart(card.w, card.state);
+  return "D: " + Math.round((card.state.d - 1) / 9 * 100) + "%  L: " + time(two.long) + "  S: " + time(two.short);
 }
 
 function fsrs7Schedule() {
@@ -252,5 +269,5 @@ function fsrs7Schedule() {
   if (days.hard && days.good && days.good.ivl <= days.hard.ivl) days.good.ivl = Math.min(days.hard.ivl + 1, maxIvl);
   if (days.good && days.easy && days.easy.ivl <= days.good.ivl) days.easy.ivl = Math.min(days.good.ivl + 1, maxIvl);
   for (var key in days) days[key].st.scheduledDays = days[key].ivl;
-  return true;
+  return { w: w, state: prev };
 }

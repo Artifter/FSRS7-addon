@@ -244,7 +244,10 @@ class SettingsDialog(QDialog):
         self.fuzz = _check("Spread out due dates a little", cfg["fuzz"])
         self.steps = _check("Let FSRS-7 choose learning and relearning delays", cfg["fsrsLearningSteps"])
         self.min_secs = _number(cfg["minLearningSecs"], 1, 86399, " s")
-        self.label = _check("Show “FSRS-7 :)” in the corner of cards it schedules", cfg["showLabel"])
+        self.label = _check("Show “FSRS-7 ✓” in the corner of cards it schedules", cfg["showLabel"])
+        self.details = _check("Show difficulty (D), long-term (L) and short-term (S) stability under it", cfg["showDetails"])
+        self.label.toggled.connect(self.details.setEnabled)
+        self.details.setEnabled(cfg["showLabel"])
 
         self.coverage = _Choice()
         self.coverage.addItems(["All decks", "Only the decks listed here"])
@@ -295,7 +298,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(_tab(
             self.enabled, ("Desired retention:", self.retention), ("Maximum interval:", self.max_interval),
             self.fuzz, self.steps, ("Shortest learning delay:", self.min_secs),
-            self.label, _note("These replace the retention, maximum interval and learning steps in Deck Options. "
+            self.label, self.details, _note("These replace the retention, maximum interval and learning steps in Deck Options. "
                   "They sync to your other devices."),
         ), "General")
         tabs.addTab(decks, "Decks")
@@ -415,7 +418,7 @@ class SettingsDialog(QDialog):
             self.cfg, enabled=self.enabled.isChecked(), retention=round(self.retention.value() / 100, 4),
             maxInterval=self.max_interval.value(), fuzz=self.fuzz.isChecked(),
             fsrsLearningSteps=self.steps.isChecked(), minLearningSecs=self.min_secs.value(),
-            showLabel=self.label.isChecked(),
+            showLabel=self.label.isChecked(), showDetails=self.details.isChecked(),
             onlyListedDecks=bool(self.coverage.currentIndex()), decks=rules,
             optimizerSchedulingPenalties=self.penalties.isChecked(),
             optimizerMaxReviews=self.max_reviews.value(), optimizerEpochs=self.epochs.value(),

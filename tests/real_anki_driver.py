@@ -63,7 +63,7 @@ def setup():
     c.memory_state = FSRSMemoryState(stability=cms.stability, difficulty=cms.difficulty)
     col.update_card(c)
     ids["review"] = c.id
-    cfg = dict(ops.DEFAULT_CONFIG, enabled=True)
+    cfg = dict(ops.DEFAULT_CONFIG, enabled=True, showDetails=True)
     ops.save_settings(col, cfg)
     check(ops.installed_in_collection(col), "scheduler installed in the collection's custom scheduling")
     check(ops.card_state(col.get_card(ids["review"])) is None, "review card has no FSRS-7 state yet")
@@ -82,6 +82,15 @@ def after_upkeep():
 answers = []
 
 
+def label_for(card):
+    """What the card's label must say: the numbers of FSRS-7 card info."""
+    info = ops.card_fsrs7_info(mw.col, card)
+    if info is None:
+        return "FSRS-7 ✓\nNew card"
+    two = [addon.short_time(info[k]) for k in ("long", "short")]
+    return f"FSRS-7 ✓\nD: {round((info['difficulty'] - 1) / 9 * 100)}%  L: {two[0]}  S: {two[1]}"
+
+
 def answer_next():
     r = mw.reviewer
     card = r.card
@@ -95,14 +104,15 @@ def answer_next():
         f"script_len={len(r._state_mutation_js or '')}")
     r.web.evalWithCallback("[document.readyState, typeof anki, typeof (window.anki && anki.mutateNextCardStates)].join(',')",
                            lambda res: log(f"  JS probe: {res}"))
+    want = label_for(before) + ",true,fixed"
     label = "(e => e ? [e.textContent, e.parentNode === document.body, getComputedStyle(e).position].join() : '')(document.getElementById('fsrs7-sync-label'))"
-    r.web.evalWithCallback(label, lambda x: check(x == "FSRS-7 :),true,fixed", f"the label on the question: {x}"))
+    r.web.evalWithCallback(label, lambda x: check(x == want, f"the label on the question: {x!r}"))
     if os.environ.get("SHOTS"):
         mw.grab().save(os.path.join(os.environ["SHOTS"], f"question{len(answers)}.png"))
     r._showAnswer()
 
     def press():
-        r.web.evalWithCallback(label, lambda x: check(x == "FSRS-7 :),true,fixed", f"the label on the answer: {x}"))
+        r.web.evalWithCallback(label, lambda x: check(x == want, f"the label on the answer: {x!r}"))
         if os.environ.get("SHOTS"):
             mw.grab().save(os.path.join(os.environ["SHOTS"], f"answer{len(answers)}.png"))
         step(rate, 300)
@@ -219,7 +229,7 @@ def study(front, rating, then):
     def answer():
         check(mw.reviewer.card is not None and mw.reviewer.card.id == cid, f"{front}: shown")
         mw.reviewer.web.evalWithCallback("(document.getElementById('fsrs7-sync-label') || {}).textContent", lambda x: check(
-            x == ("FSRS-7 :( Anki’s own interval" if front == "broken script" else "FSRS-7 :)"), f"{front}: the label: {x}"))
+            x == ("FSRS-7 ✗ Anki’s own interval" if front == "broken script" else "FSRS-7 ✓\nNew card"), f"{front}: the label: {x!r}"))
         if os.environ.get("SHOTS"):
             mw.grab().save(os.path.join(os.environ["SHOTS"], f"{front}.png"))
         mw.reviewer._showAnswer()

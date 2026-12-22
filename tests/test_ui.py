@@ -321,9 +321,12 @@ for cfg in (ops.get_config(col), full, dict(ops.DEFAULT_CONFIG)):
 for on in (True, False):  # the label on the cards, also in settings from before it existed
     d = addon.SettingsDialog(None, dict(full, showLabel=on), names)
     assert d.label.isChecked() == on
+    assert not d.details.isChecked() and d.details.isEnabled() == on, "stability and difficulty: off, and only with the label"
     d.label.setChecked(not on)
-    assert d.value() == dict(full, showLabel=not on) and f'"showLabel": {json.dumps(not on)}' in ops.build_block(d.value())
-assert ops.DEFAULT_CONFIG["showLabel"] and ops.validate(dict(full, showLabel="yes")) and ops.without_damage(dict(full, showLabel=None))["showLabel"]
+    assert d.details.isEnabled() != on
+    d.details.setChecked(True)
+    assert d.value() == dict(full, showLabel=not on, showDetails=True) and '"showDetails": true' in ops.build_block(d.value()) and f'"showLabel": {json.dumps(not on)}' in ops.build_block(d.value())
+assert ops.DEFAULT_CONFIG["showLabel"] and not ops.DEFAULT_CONFIG["showDetails"] and ops.validate(dict(full, showLabel="yes")) and ops.without_damage(dict(full, showLabel=None))["showLabel"]
 d = addon.SettingsDialog(None, full, names)
 d.enabled.setChecked(False)
 d.retention.setValue(85.5)

@@ -35,10 +35,15 @@ tests compare both with values from it.
 Saved in the collection, so they sync. **Schedule with FSRS-7** off does the same as
 **Switch FSRS-7 off for now** in the menu.
 
-- **The label on cards:** the script adds **FSRS-7 :)** to the reviewer's page after it has
+- **The label on cards:** the script adds **FSRS-7 ✓** to the reviewer's page after it has
   set the intervals, so it only appears where the script ran for that card. If the script
-  fails, it says **FSRS-7 :(** and Anki's own interval is used. The label is outside the
+  fails, it says **FSRS-7 ✗** and Anki's own interval is used. The label is outside the
   card's text, ignores clicks and isn't read out. If it can't be drawn, nothing else changes.
+  The numbers under it (off by default) are the card's values before the answer, the same
+  as in **FSRS-7 card info**: difficulty (D), and the time until the long-term (L) and the
+  short-term memory (S) alone would fall to 90% recall. The stability of the whole card
+  lies between the two. The stored `s7` and `f7` can't be compared directly, as they mark
+  different points of their curves (about 95% and 24% with the default parameters).
 - **Decks:** a rule covers its subdecks, and the closest rule wins. Values left at
   "Same as all" follow the General tab. Rules remember the deck's id and follow
   renames; a deck renamed on a phone is updated when a computer with the add-on

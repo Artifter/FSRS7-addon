@@ -75,6 +75,18 @@ var FSRS7 = (function () {
     return clamp((lo + hi) / 2, 0, S_MAX);
   }
 
+  // Days until each of the two memories alone falls to 90%. The state's own numbers
+  // can't be compared: at t = s the slow curve is at w[26], at t = f the fast one at w[25].
+  function apart(w, st) {
+    var s = clamp(st.s, S_MIN, S_MAX), sf = clamp(st.f, S_MIN, S_MAX), d = clamp(st.d, D_MIN, D_MAX);
+    var slow = -clamp(w[24], 0.01, 0.95), fast = -clamp(w[23] * Math.pow(sf, w[33] - 0.3), 0.01, 0.95);
+    function days(dec, base, s) {
+      var factor = Math.exp(Math.min(Math.log(base) / dec, 60)) - 1;
+      return clamp(s * (Math.pow(0.9, 1 / dec) - 1) / factor, 0, S_MAX);
+    }
+    return { long: days(slow, w[26], s / Math.exp((d - 5) * (w[32] - 0.3))), short: days(fast, w[25], sf) };
+  }
+
   // Build a state whose 90% interval equals `s90`, keeping the initial
   // slow/fast shape (like fsrs-rs memory_state_from_sm2 + scale).
   function fromS90(w, s90, d) {
@@ -91,5 +103,5 @@ var FSRS7 = (function () {
     return { s: clamp(kk, S_MIN, S_MAX), f: clamp(0.8 * kk, S_MIN, S_MAX), d: base.d };
   }
 
-  return { step: step, interval: interval, retrievability: retrievability, fromS90: fromS90 };
+  return { step: step, interval: interval, retrievability: retrievability, fromS90: fromS90, apart: apart };
 })();

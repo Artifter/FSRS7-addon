@@ -9,11 +9,18 @@ st=None
 for (t,r),g in zip([(0,3),(0.007,3),(1.3,3),(4.2,1),(0.01,3),(2.5,2),(9,4),(40,3)],gold):
     st=fsrs7.step(W,st,t,r); got=(*st,fsrs7.interval(W,st,0.9))
     assert all(abs(a-b)/b<1e-4 for a,b in zip(got,g)),(got,g)
+alone=0
 for c in json.load(open(os.path.join(HERE,"fsrs_rs_values.json")))["cases"]:  # default, trained and extreme parameters
     st=None
     for i,(t,r) in enumerate(c["answers"]):
         st=fsrs7.step(c["params"],st,t,r); got=(*st,fsrs7.interval(c["params"],st,c["retention"]))
         assert all(abs(a-b)<=0.004*abs(b)+1e-5 for a,b in zip(got,c["expected"][4*i:])),(got,c,i)  # Rust counts with 32 bits
+        # the two memories alone: what a model with only that one has as its 90% interval
+        for got,off in zip(fsrs7.apart(c["params"],st),(27,28)):
+            if 1e-9<got<36000 and c["params"][55-off]>0:
+                only=[0 if j==off else x for j,x in enumerate(c["params"])]
+                want=fsrs7.interval(only,st,0.9*(1-2e-5)+1e-5); assert abs(got-want)<=1e-6*want,(got,want,c,i); alone+=1
+assert alone>100,alone
 print("float path matches fsrs-rs")
 
 # synthetic users drawn from perturbed "true" params

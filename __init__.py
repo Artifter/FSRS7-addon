@@ -366,6 +366,17 @@ def wrap_toggle_enabled():
 
 # ---------------------------------------------------------------- card info & browser
 
+def short_time(days):
+    """A time as the label on the card writes it (fsrs7_glue.js): 32s, 26m, 7.2h, 45d, 2.5y."""
+    secs = days * 86400
+    if secs < 60:
+        return f"{max(1, round(secs))}s"
+    if secs < 3600:
+        return f"{round(secs / 60)}m"
+    x, unit = (days * 24, "h") if days < 1 else (days, "d") if days < 365 else (days / 365, "y")
+    return f"{x:.1f}{unit}" if x < 10 else f"{round(x)}{unit}"
+
+
 def show_card_info(card, parent=None):
     info = ops.card_fsrs7_info(mw.col, card)
     if info is None:
@@ -375,7 +386,7 @@ def show_card_info(card, parent=None):
     showInfo(
         "<b>FSRS-7</b><br>"
         f"Stability (90%): {info['stability']:.2f} days<br>"
-        f"Slow / fast stability: {info['slow']:.2f} / {info['fast']:.2f} days<br>"
+        f"Long-term / short-term stability: {short_time(info['long'])} / {short_time(info['short'])}<br>"
         f"Difficulty: {(info['difficulty'] - 1) / 9 * 100:.0f}% ({info['difficulty']:.2f})<br>"
         f"Retrievability now: {info['retrievability'] * 100:.1f}%<br>"
         f"Interval at {info['retention']:.0%}: {info['interval']:.2f} days<br>"

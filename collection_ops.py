@@ -33,7 +33,7 @@ CD_KEYS = ("s7", "f7", "d7", "t7")
 SCHEMA_VERSION = 8
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
-SCRIPT_VERSION = 4
+SCRIPT_VERSION = 5
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_SUSPENDED = -1
@@ -41,7 +41,7 @@ TYPE_REVIEW = 2
 
 # settings the scheduler script reads
 SCRIPT_KEYS = ("enabled", "params", "retention", "maxInterval", "fuzz", "fsrsLearningSteps",
-               "minLearningSecs", "onlyListedDecks", "decks", "showLabel")
+               "minLearningSecs", "onlyListedDecks", "decks", "showLabel", "showDetails")
 
 DEFAULT_CONFIG = {
     "enabled": True,
@@ -57,6 +57,7 @@ DEFAULT_CONFIG = {
     #        "params": [34 numbers]}]; everything but "deck" is optional
     "decks": [],
     "showLabel": True,  # a small "FSRS-7" on the cards it schedules, while you review
+    "showDetails": False,  # with the card's difficulty and two stabilities under it
     "optimizerEpochs": 9,  # passes over the data at most; the optimizer also stops after 400 steps
     # Avoid parameters that give tiny same-day intervals or huge interval jumps.
     "optimizerSchedulingPenalties": True,
@@ -160,7 +161,7 @@ def validate(cfg):
     if not (_whole(cfg.get("minLearningSecs")) and 1 <= cfg["minLearningSecs"] < 86400):
         return "minLearningSecs must be a whole number of seconds between 1 and 86399."
     for key in ("enabled", "fuzz", "fsrsLearningSteps", "onlyListedDecks",
-                "optimizerSchedulingPenalties", "showLabel"):
+                "optimizerSchedulingPenalties", "showLabel", "showDetails"):
         if not isinstance(cfg.get(key), bool):
             return f"{key} must be true or false."
     for key in ("optimizerEpochs", "optimizerMaxReviews"):
@@ -966,10 +967,11 @@ def card_fsrs7_info(col, card, cfg=None):
         return None
     st, t7 = found
     elapsed = max(0.0, (time.time() - t7) / 86400)
+    long, short = fsrs7.apart(w, st)
     return {
         "stability": fsrs7.s90(w, st),
-        "slow": st[0],
-        "fast": st[1],
+        "long": long,
+        "short": short,
         "difficulty": st[2],
         "retrievability": fsrs7.retrievability(w, elapsed, st),
         "interval": min(fsrs7.interval(w, st, dr), deck.max_interval),

@@ -101,6 +101,20 @@ def s90(w, st):
     return interval(w, st, 0.9)
 
 
+def apart(w, st):
+    """Days until the long-term and the short-term memory alone fall to 90%. The state's
+    own two numbers can't be compared: at t = s the slow curve is at w[26], at t = f the
+    fast one at w[25]."""
+    s, sf, d = _c(st[0], S_MIN, S_MAX), _c(st[1], S_MIN, S_MAX), _c(st[2], D_MIN, D_MAX)
+    slow, fast = -_c(w[24], 0.01, 0.95), -_c(w[23] * sf ** (w[33] - 0.3), 0.01, 0.95)
+
+    def days(dec, base, s):
+        factor = math.exp(min(math.log(base) / dec, 60)) - 1
+        return _c(s * (0.9 ** (1 / dec) - 1) / factor, 0, S_MAX)
+
+    return days(slow, w[26], s / math.exp((d - 5) * (w[32] - 0.3))), days(fast, w[25], sf)
+
+
 def from_s90(w, target, d=5.0):
     """State with the initial slow/fast shape whose 90% interval is `target`."""
     target = _c(target, S_MIN, S_MAX)

@@ -241,15 +241,42 @@ const rust = JSON.parse(fs.readFileSync(require('path').join(__dirname, 'fsrs_rs
   plain.customData = go({fuzz:false}).customData;
   global.document = page;
   console.error = (...x) => said.push(x.join(' '));
-  same(go({fuzz:false}), 'on'); label('FSRS-7 :)', 'on');
-  same(go({fuzz:false}), 'again'); label('FSRS-7 :)', 'only one');
+  same(go({fuzz:false}), 'on'); label('FSRS-7 \u2713', 'on');
+  same(go({fuzz:false}), 'again'); label('FSRS-7 \u2713', 'only one');
   go({onlyListedDecks:true}); label('', 'gone in a deck FSRS-7 leaves to Anki');
   go({}); go({enabled:false}); label('', 'gone when off');
   go({}); same(go({fuzz:false, showLabel:false}), 'switched off'); label('', 'switched off');
-  const bad = go({params:[1]}); label('FSRS-7 :( Anki\u2019s own interval', 'after an error');
+  const bad = go({params:[1]}); label('FSRS-7 \u2717 Anki\u2019s own interval', 'after an error');
   if (bad.states.good.normal.review.scheduledDays !== 12) throw new Error('not Anki\'s interval');
   if (said.length !== 1) throw new Error(said.join());
-  go({}); label('FSRS-7 :)', 'right again');
+  go({}); label('FSRS-7 \u2713', 'right again');
+  // difficulty and the two stabilities under it: only when asked for, the card's values before the answer
+  const F = new Function(core + '; return FSRS7;')(), d = {fuzz:false, showDetails:true};
+  same(go(d), 'details');
+  if (!/^FSRS-7 \u2713\nD: 44%  L: \d+d  S: \d+m$/.test(texts())) throw new Error('details: ' + texts());
+  for (const [days, want] of [[32/86400, '32s'], [26/1440, '26m'], [0.3, '7.2h'], [0.7, '17h'], [3.04, '3.0d'], [45.4, '45d'], [900, '2.5y'], [36500, '100y']]) {
+    const k = days / F.apart(P, {s: 1, f: 1, d: 5}).long; // the long-term one grows in step with s
+    go(d, {...state, s7: k, d7: 5});
+    if (!texts().includes(`  L: ${want}  S:`)) throw new Error(`${want}: ${texts()}`);
+  }
+  // each one alone: a model with only that memory has it as its 90% interval
+  let most = 0;
+  for (let i = 0; i < 3000; i++) {
+    const w = P.map((x, j) => j < 23 ? x : x * (0.8 + 0.4 * Math.random())), m = {s: Math.exp(-7 + 14 * Math.random()), f: Math.exp(-7 + 14 * Math.random()), d: 1 + 9 * Math.random()};
+    w[26] = 0.9 + 0.08 * Math.random();
+    const two = F.apart(w, m), long = [...w], short = [...w]; long[27] = 0; short[28] = 0;
+    for (const [got, only] of [[two.long, long], [two.short, short]]) {
+      if (got < 1e-9 || got > 36000) continue;
+      most = Math.max(most, Math.abs(F.interval(only, m, 0.9 * (1 - 2e-5) + 1e-5) / got - 1));
+    }
+    const all = F.interval(w, m, 0.9 * (1 - 2e-5) + 1e-5);
+    if (all < Math.min(two.long, two.short) * (1 - 1e-6) || all > Math.max(two.long, two.short) * (1 + 1e-6)) throw new Error('not between: ' + JSON.stringify([two, all]));
+  }
+  if (!(most < 1e-6)) throw new Error('long and short: off by ' + most);
+  go(d, {}); if (!/^FSRS-7 \u2713\nD: 57%  L: /.test(texts())) throw new Error('from Anki\'s memory state: ' + texts());
+  run({new: {position: 1}}, copy([lrn, lrn, lrn, rv(4)]), {}, d); label('FSRS-7 \u2713\nNew card', 'on a new card');
+  go({...d, params: [1]}); label('FSRS-7 \u2717 Anki\u2019s own interval', 'no numbers after an error'); said.pop();
+  go({...d, showLabel: false}); label('', 'details without the label');
   for (const broken of [{}, {body: null}, {body: {}, getElementById() { throw new Error('x'); }}, {body: {}, getElementById: () => null, createElement: () => null}, null]) {
     global.document = broken;
     same(go({fuzz:false}), 'broken page');

@@ -56,9 +56,10 @@ predicted, and how many cards would come due over the next 30 days. It changes n
   back to FSRS-6 dates. If that happens, repeat step 3.
 - **Anki's own statistics still show FSRS-6.** For FSRS-7 values, right-click a
   card and choose **FSRS-7 card info**, or add the FSRS-7 columns in the browser.
-- **Is it working?** Cards that FSRS-7 schedules show a small, faint **FSRS-7 :)** in the
-  corner while you review, also on your phone. No label: that card is left to Anki. You
-  can switch the label off in **Settings…**. **Tools › FSRS-7 Sync › Check my cards**
+- **Is it working?** Cards that FSRS-7 schedules show a small, faint **FSRS-7 ✓** in the
+  corner while you review, also on your phone. No label: that card is left to Anki. In
+  **Settings…** you can switch the label off, or add three numbers under it: difficulty (D),
+  long-term stability (L) and short-term stability (S). **Tools › FSRS-7 Sync › Check my cards**
   compares every card with its review history and explains why cards are due. The top line
   of that menu says whether FSRS-7 scheduled your last answer.
 - **Many cards at once, even at night?** New cards studied together come back together,
