@@ -19,7 +19,7 @@ from aqt.qt import (
 )
 
 from . import collection_ops as ops
-from . import helper_compat, log_snapshot, names, optimizer, settings_record, training
+from . import helper_compat, log_snapshot, names, optimizer, second_copy, settings_record, training
 from .move_dialog import RescheduleDialog
 from .progress_window import ProgressDialog
 from .settings_dialog import SettingsDialog
@@ -69,10 +69,11 @@ def blocked_by_newer_version():
 
 
 NEWER_ELSEWHERE = (
-    "Another computer set up this collection with a newer version of FSRS-7 Sync. Please update the "
-    "add-on on this computer too.\n\nUntil then your cards are still scheduled with FSRS-7, but this "
-    "computer can't change its settings, optimize, or repair card data. Switching FSRS-7 off and "
-    "removing it still work.")
+    "A newer version of FSRS-7 Sync set up this collection, probably on another computer. Please update "
+    "the add-on on this computer too. If it is up to date, look in Tools › Add-ons whether an older copy "
+    "is installed as well, and delete that one.\n\nUntil then your cards are still scheduled with "
+    "FSRS-7, but this version can't change its settings, optimize, or repair card data. Switching "
+    "FSRS-7 off and removing it still work.")
 
 
 # ---------------------------------------------------------------- settings
@@ -757,7 +758,7 @@ def settle_settings():
         return
     _session["settled"] = True
     if ops.newer_elsewhere(col):
-        if not _session["warned"]:
+        if not _session["warned"] and not second_copy.others(mw.addonManager, addon_id())[1]:  # that one tells
             _session["warned"] = True
             showWarning(NEWER_ELSEWHERE)
         return
@@ -814,7 +815,32 @@ def after_sync():
     run_upkeep(thorough=True)
 
 
+_asked_about_copies = False
+
+
+def check_copies():
+    """Offer to switch off another copy of this add-on on this computer. The collection stays as it is."""
+    global _asked_about_copies
+    mgr = mw.addonManager
+    extra = second_copy.others(mgr, addon_id())[0]
+    if not extra or _asked_about_copies:
+        return
+    _asked_about_copies = True  # else again for every profile
+    if not askUser(
+            "FSRS-7 Sync is installed more than once on this computer:\n\n"
+            f"  •  {second_copy.describe(mgr, addon_id())} (the one to keep)\n"
+            + "".join(f"  •  {second_copy.describe(mgr, folder)}\n" for folder in extra)
+            + "\nThey get in each other's way: you see the menu twice and can get wrong warnings.\n\n"
+            "Keep only the first one? Your cards and settings stay exactly as they are."):
+        return
+    for folder in extra:
+        second_copy.switch_off(mgr, folder)
+    showInfo("Done. Please close Anki now and open it again.\n\nAfter that you can delete the copy that is "
+             "switched off, in Tools › Add-ons.")
+
+
 def on_profile_open():
+    check_copies()
     reset_upkeep()
     reset_session()
     mw.pm.profile.pop("fsrs7SyncRevlogBaseline", None)  # from earlier versions

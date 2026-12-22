@@ -1,83 +1,84 @@
-**FSRS-7 for normal Anki, on your computer and your phone.** This add-on schedules your cards with FSRS-7, which counts in exact time instead of whole days. Install it on your computers, sync, and your phone uses FSRS-7 too, with nothing to install there.
+### FSRS-7 for Anki, including on your phone
 
-**Needs Anki 26.11 or newer.** Free and open source. This is an unofficial add-on: it isn't made by Anki or by the FSRS team.
+I made an add-on that lets you use FSRS-7 in regular Anki. The big difference from FSRS-6 is that it looks at the exact time between reviews instead of counting whole days, so it can also schedule reviews within the same day.
+
+You install it on your computer, turn it on and sync. After that, AnkiMobile and AnkiDroid use FSRS-7 too, with nothing to install on your phone.
+
+**You need Anki 26.11 or newer.** The add-on is free, open source and unofficial: it isn't made by Anki or the FSRS team. It's also new, so try it on one deck first.
 
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/review.png">
 
-*The small "FSRS-7 ✓" in the corner tells you FSRS-7 is scheduling this card. The numbers under it are optional.*
+*The small "FSRS-7 ✓" in the corner means FSRS-7 is scheduling this card. The numbers under it are optional.*
 
 ### Why FSRS-7?
 
-- **It understands same-day reviews.** Memory changes fastest in the first hours. After Again, a Good one minute later brings the card back in 27 minutes, but a Good one hour later brings it back in 2 hours. FSRS-6 treats both the same.
-- **No learning steps to set up.** FSRS-7 chooses the first delays too. A new card you fail and then get right comes back after about 1 minute, 27 minutes, 4 hours, 1 day and 4 days.
-- **It predicts better.** In the public [srs-benchmark](https://github.com/open-spaced-repetition/srs-benchmark) with about 10,000 Anki users, its prediction error (log loss, lower is better) is 0.321 instead of 0.384 for FSRS-6 when same-day reviews count. For reviews after a day or more the gain is small: 0.340 instead of 0.346.
+You forget fastest in the first few hours, and FSRS-7 takes that into account. Say you press Again on a new card and then Good. If you waited a minute before the Good, the card comes back in 27 minutes. If you waited an hour, it comes back in 2 hours. FSRS-6 treats both the same.
 
-(The times are for the default parameters and 90% desired retention.)
+There are no learning steps to set up either. If you fail a new card and then keep getting it right, it comes back after about 1 minute, 27 minutes, 4 hours, 1 day and 4 days. (These times use the default parameters and 90% desired retention.)
+
+It also predicts your memory better, mostly for same-day reviews. In the [srs-benchmark](https://github.com/open-spaced-repetition/srs-benchmark), with about 10,000 Anki users, the prediction error drops from 0.384 to 0.321 when same-day reviews count. For reviews a day or more apart the gain is small: 0.346 to 0.340. (This is log loss, so lower is better.)
 
 ### See how you're doing
 
-**My progress** shows what FSRS-7 expected you to remember today and what you really remembered. It also shows how many of your cards you know right now, and how that number grew over the last 90 days.
+**My progress** compares what FSRS-7 expected you to remember today with what you really remembered. It also shows how many cards you know right now, and how that changed over the last 90 days.
 
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/my-progress.png">
 
-### Compare it with FSRS-6 on your own reviews
+### Compare it with FSRS-6
 
-See which version fits you better. **Settings › Compare with FSRS-6** shows how much you really remembered next to what both versions predicted. It can also show how many cards would come due over the next 30 days. It changes nothing.
+Not sure it's better for you? **Settings › Compare with FSRS-6** checks both against your own past reviews, and shows how many cards each would give you over the next 30 days. Looking doesn't change anything.
 
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/compare.png">
 
 ### Move your cards when you're ready
 
-You see how many cards would be due before anything changes. You can start with a single deck, and Edit › Undo takes it back.
+Your existing cards keep their dates until you move them. You'll see how many would be due before anything changes, and you can start with a single deck. If you don't like the result, use **Edit › Undo** right away.
 
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/move-cards.png">
 
-### Settings that sync
+### Settings
 
-Everything is in one window, and your other devices follow after a sync.
+Everything is in one window and syncs to your other devices.
 
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/settings.png">
 
-Single decks can have their own retention, maximum interval and parameters, for example a shorter maximum before an exam.
+A deck can have its own retention, maximum interval and parameters. That's handy before an exam, when you want a shorter maximum. Move the deck's cards afterwards, so the new maximum applies to them too.
 
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/decks.png">
 
-### Also included
-
-- **Optimizer:** adapts FSRS-7 to your memory, for all decks or for a single one.
-- **Check my cards:** compares every card with its review history and explains why cards are due.
-- **FSRS-7 card info:** right-click a card, or add the FSRS-7 columns in the browser.
-- **Works next to FSRS Helper.** Install this add-on on every computer that has FSRS Helper.
+You can also right-click a card to see its FSRS-7 values, add them as columns in the browser, or use **Check my cards** to find out why cards are due.
 
 ### Getting started
 
-1. Install the add-on and restart Anki. Everything is in **Tools › FSRS-7 Sync**.
+1. Install the add-on and restart Anki. You'll find it under **Tools › FSRS-7 Sync**.
 2. Choose **Adapt FSRS-7 to my memory (optimize)…**
-3. Sync all your devices, then choose **Move my cards to FSRS-7 dates (reschedule)…**
-4. Sync again, and sync your phone before you study on it.
+3. Sync all your devices and make a backup (**File › Create Backup**).
+4. Choose **Move my cards to FSRS-7 dates (reschedule)…**
+5. Sync again, and sync your phone before you study on it.
 
-**Did you install it from GitHub before?** Delete that copy in Tools › Add-ons, or you'll see the menu twice. When it asks whether to remove FSRS-7 from your collection, choose **Cancel**: your cards and settings stay.
+**Already installed it from GitHub?** Delete that copy in **Tools › Add-ons**, or you'll see the menu twice. When Anki asks whether to remove FSRS-7 from your collection, choose **Cancel** to keep your cards and settings as they are.
 
 ### Good to know
 
-- **Some Deck Options stop applying:** desired retention, maximum interval, learning steps, Easy Days and the load balancer. Set the first three in the add-on. Daily limits, card order, burying and leeches work as usual.
-- **Don't use "Reschedule cards on change" in Deck Options** while FSRS-7 is on. It moves your cards back to FSRS-6 dates. If it happens, repeat step 3.
-- **Anki's own statistics still show FSRS-6 values.**
-- **Do you prefer your own learning steps?** Switch off "Let FSRS-7 choose learning and relearning delays" in Settings.
+- Desired retention, maximum interval, learning steps, Easy Days and the load balancer in Deck Options stop working. You set retention and maximum interval in the add-on instead. Daily limits, card order, burying and leeches work as usual.
+- If you prefer your own learning steps, switch off "Let FSRS-7 choose learning and relearning delays" in **Settings**.
+- Don't use "Reschedule cards on change" in Deck Options while FSRS-7 is on. It moves your cards back to FSRS-6 dates. If that happens, move them again as in step 4.
+- Anki's own statistics still show FSRS-6 values.
+- If you use FSRS Helper, install this add-on on every computer that has it.
 
 ### Going back
 
-Your notes, past reviews and Anki's own FSRS data are never changed.
+The add-on never changes your notes, past reviews or Anki's own FSRS data. It only changes when cards are due.
 
-1. Choose **Remove FSRS-7 completely…**, then sync all your devices before you study on them or delete the add-on.
+1. Choose **Remove FSRS-7 completely…**, then sync all your devices. Do this before you study on them or delete the add-on, or FSRS-7 will keep running.
 2. In Deck Options, optimize FSRS, tick "Reschedule cards on change" and save.
 
-Only want a break? Choose **Switch FSRS-7 off for now…**
+Just want a break? Choose **Switch FSRS-7 off for now…**
 
 ### Questions and bugs
 
-Please report them on [GitHub](https://github.com/Artifter/FSRS7-addon/issues), with your Anki version and what you did.
+Found a bug? Please [report it on GitHub](https://github.com/Artifter/FSRS7-addon/issues) with your Anki version and what you did. The [source code](https://github.com/Artifter/FSRS7-addon) and [technical details](https://github.com/Artifter/FSRS7-addon/blob/main/docs/TECHNICAL.md) are there too.
 
-The [source code](https://github.com/Artifter/FSRS7-addon) and the [technical details](https://github.com/Artifter/FSRS7-addon/blob/main/docs/TECHNICAL.md) are there too. Licensed under the GNU AGPL, version 3 or later. FSRS-7 is by [Open Spaced Repetition](https://github.com/open-spaced-repetition).
+The code was written by Claude, reviewed by Claude and me, and has automated tests. The license is GNU AGPL, version 3 or later. FSRS-7 itself is by [Open Spaced Repetition](https://github.com/open-spaced-repetition).
 
-*The pictures show an invented sample collection.*
+*The pictures show a made-up sample collection.*

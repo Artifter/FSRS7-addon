@@ -1092,6 +1092,38 @@ assert not ops.installed_in_collection(col), "Pause still works"
 col.set_config(ops.CONFIG_KEY, dict(config, scriptVersion=ops.SCRIPT_VERSION))
 addon.SettingsDialog = real_dialog
 
+# ------------------------------------------------------------------ a second copy on this computer
+real_others, real_describe, real_off = addon.second_copy.others, addon.second_copy.describe, addon.second_copy.switch_off
+told, off, answer_yes, real_info = [], [], False, addon.showInfo
+addon.askUser = lambda text, *a, **k: (told.append(text), answer_yes)[1]
+addon.showInfo = lambda text, *a, **k: told.append(text)
+addon.second_copy.describe = lambda mgr, folder: f"version of {folder}"
+addon.second_copy.switch_off = lambda mgr, folder: off.append(folder)
+addon.second_copy.others = lambda mgr, own: (["old1", "old2"], False)
+mod = col.db.scalar("select mod from col")
+addon.check_copies()
+addon.check_copies()
+assert len(told) == 1 and not off, "asked once per start; No changes nothing"
+assert all(x in told[0] for x in ("version of fsrs7_sync (the one to keep)", "version of old1", "version of old2")), told
+addon._asked_about_copies, answer_yes = False, True
+addon.check_copies()
+assert off == ["old1", "old2"] and "close Anki" in told[-1] and len(told) == 3, (off, told)
+assert col.db.scalar("select mod from col") == mod, "the collection isn't touched"
+addon._asked_about_copies = False
+addon.second_copy.others = lambda mgr, own: ([], True)  # the other copy is the better one: it asks, this one is quiet
+addon.check_copies()
+col.set_config(ops.CONFIG_KEY, dict(config, scriptVersion=999))
+warned.clear()
+addon.reset_session()
+addon.settle_settings()
+assert len(told) == 3 and not warned, (told, warned)
+addon.second_copy.others = lambda mgr, own: ([], False)
+addon.settle_settings()
+assert len(warned) == 1 and "an older copy" in warned[0], warned
+col.set_config(ops.CONFIG_KEY, dict(config, scriptVersion=ops.SCRIPT_VERSION))
+addon.second_copy.others, addon.second_copy.describe, addon.second_copy.switch_off = real_others, real_describe, real_off
+addon.askUser, addon.showInfo = lambda *a, **k: True, real_info
+
 # the first Rebuild also switches the scheduler on, and starts from Deck Options
 preset = col.decks.config_dict_for_deck_id(1)
 preset["desiredRetention"] = 0.85

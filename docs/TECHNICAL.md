@@ -184,13 +184,19 @@ parameters.
   included. Earlier days are calculated for the cards that exist now. With more than 20,000
   cards the graph uses a part of them, scaled to end at the exact number.
 
+## Two copies on one computer
+Anki keeps a copy from a file in the folder `fsrs7_sync` and one from AnkiWeb in a folder
+named after its number, and runs both. At the start, the newest copy (of two equal ones that
+from AnkiWeb) offers to switch the others off. It only marks them as disabled, like the
+button in Anki's add-on list; the collection isn't touched (`second_copy.py`).
+
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.6.0`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.6.1`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;
-the last nine also need `aqt pyqt6 pyqt6-webengine` and
+the last ten also need `aqt pyqt6 pyqt6-webengine` and
 `QT_QPA_PLATFORM=offscreen`.
 
 ```
@@ -205,6 +211,7 @@ python tests/test_sync_conflict.py .   # two devices and Anki's sync server
 python tests/replay_check.py . DATA    # replay review logs, check every decision
 python tests/test_sync_settings.py .   # settings on several devices and a phone
 python tests/test_random_sync.py .     # two computers and a phone used at random
+python tests/test_two_copies.py .      # two copies on one computer, with Anki's add-on manager
 python tests/test_ui.py .              # menus, dialogs, automatic upkeep
 python tests/test_random_use.py .      # random sequences of everything a user can do
 python tests/test_random_windows.py .  # random clicks and keys in the windows
