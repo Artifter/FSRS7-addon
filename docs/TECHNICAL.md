@@ -117,6 +117,11 @@ reviews of deleted cards, which Anki keeps in its log.
 Version 1 stored FSRS-7 values in Anki's own memory state. On first start, the
 add-on offers to restore the values Anki computes from your review history.
 
+## Building and releasing
+`./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`
+to the date, tag that commit `v<date>` and attach `fsrs7_sync.ankiaddon` under exactly
+that name: the README's download link depends on it.
+
 ## Tests
 Most need `pip install anki` and node;
 the last eight also need `aqt pyqt6 pyqt6-webengine` and

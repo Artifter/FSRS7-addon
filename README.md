@@ -28,7 +28,9 @@ It is also more accurate. Prediction error (log loss, lower is better) for about
 | Reviews after a day or more | 0.344 | **0.337** |
 
 ## Setup
-1. Run `./build.sh` and open `fsrs7_sync.ankiaddon` to install it.
+1. [Download the add-on](https://github.com/Artifter/FSRS7-addon/releases/latest/download/fsrs7_sync.ankiaddon),
+   open the file to install it, and restart Anki. Update it the same way; your
+   settings stay.
 2. In **Tools › FSRS-7 Sync**, choose **Optimize parameters…** to fit FSRS-7 to
    your reviews. This takes seconds.
 3. Sync all your devices, then choose **Reschedule all cards…** to move your existing
