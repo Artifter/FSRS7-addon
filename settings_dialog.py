@@ -11,6 +11,7 @@ from aqt.utils import askUser, showWarning
 from . import collection_ops as ops
 from . import training
 from .charts import ComparisonTab
+from .insights_tab import InsightsTab
 
 SHARED = "Same as all"
 COL_DECK, COL_RETENTION, COL_MAX, COL_PARAMS = range(4)
@@ -252,6 +253,7 @@ class SettingsDialog(QDialog):
         self.min_secs = _number(cfg["minLearningSecs"], 1, 86399, " s")
         self.label = _check("Show “FSRS-7 ✓” in the corner of cards it schedules", cfg["showLabel"])
         self.details = _check("Show difficulty (D), long-term (L) and short-term (S) stability under it", cfg["showDetails"])
+        self.coming_back = _check("Show on Anki's main screen when today's cards come back", cfg["showComingBack"])
         self.label.toggled.connect(self.details.setEnabled)
         self.details.setEnabled(cfg["showLabel"])
 
@@ -304,7 +306,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(_tab(
             self.enabled, ("Desired retention:", self.retention), ("Maximum interval:", self.max_interval),
             self.fuzz, self.steps, ("Shortest learning delay:", self.min_secs),
-            self.label, self.details, _Note("These replace the retention, maximum interval and learning steps in Deck Options. "
+            self.label, self.details, self.coming_back, _Note("These replace the retention, maximum interval and learning steps in Deck Options. "
                   "They sync to your other devices."),
         ), "General")
         tabs.addTab(decks, "Decks")
@@ -316,9 +318,11 @@ class SettingsDialog(QDialog):
         ), "Optimizer")
         self.comparison = ComparisonTab(self.value)
         tabs.addTab(self.comparison, "Compare with FSRS-6")
-        # it calculates only when it is looked at
-        tabs.currentChanged.connect(lambda i: tabs.widget(i) is self.comparison and self.comparison.refresh())
-        self.finished.connect(lambda _: (self.comparison.stop(), self.optimize.stop()))
+        self.insights = InsightsTab(self.value, self.browse)
+        tabs.addTab(self.insights, "Insights")
+        # these calculate only when they are looked at
+        tabs.currentChanged.connect(lambda i: tabs.widget(i) in (self.comparison, self.insights) and tabs.widget(i).refresh())
+        self.finished.connect(lambda _: (self.comparison.stop(), self.insights.stop(), self.optimize.stop()))
 
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         box.accepted.connect(self.accept)
@@ -338,6 +342,22 @@ class SettingsDialog(QDialog):
             field.valueChanged.connect(lambda _: self.follow_shared())
         self.follow_shared()
         self.rules_changed()
+        self.opened, self.wanted = self.value(), None
+
+    def browse(self, cards):
+        """Open cards in Anki's browser. It can't be used while this window is open."""
+        if self.optimize.running and not askUser("The optimizer is still running. Stop it and open the browser?", parent=self):
+            return
+        try:
+            changed = self.value() != self.opened
+        except ValueError:
+            changed = True
+        if changed and askUser("This window closes when the browser opens. Save the settings you changed? "
+                               "With No they stay as they were.", parent=self):
+            self.accept()
+        else:
+            self.reject()
+        self.wanted = None if self.isVisible() else cards  # still open: the settings can't be saved like this
 
     # ---- deck table
     def add_rule(self, rule):
@@ -424,7 +444,7 @@ class SettingsDialog(QDialog):
             self.cfg, enabled=self.enabled.isChecked(), retention=round(self.retention.value() / 100, 4),
             maxInterval=self.max_interval.value(), fuzz=self.fuzz.isChecked(),
             fsrsLearningSteps=self.steps.isChecked(), minLearningSecs=self.min_secs.value(),
-            showLabel=self.label.isChecked(), showDetails=self.details.isChecked(),
+            showLabel=self.label.isChecked(), showDetails=self.details.isChecked(), showComingBack=self.coming_back.isChecked(),
             onlyListedDecks=bool(self.coverage.currentIndex()), decks=rules,
             optimizerSchedulingPenalties=self.penalties.isChecked(),
             optimizerMaxReviews=self.max_reviews.value(), optimizerEpochs=self.epochs.value(),

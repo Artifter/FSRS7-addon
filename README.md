@@ -25,6 +25,8 @@ It also predicts your memory better, mostly for same-day reviews. In the [srs-be
 
 ![The My progress window](docs/screenshots/my-progress.png)
 
+Under the deck list you can see when today's cards come back. **Settings › Insights** lists the cards that cost you the most time without sticking, and draws how the memory of a card faded and recovered with every review.
+
 ## Compare it with FSRS-6
 
 Not sure it's better for you? **Settings › Compare with FSRS-6** checks both against your own past reviews, and shows how many cards each would give you over the next 30 days. Looking doesn't change anything.

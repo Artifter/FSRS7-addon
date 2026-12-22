@@ -163,10 +163,13 @@ def done():
     mw.moveToState("deckBrowser")
 
     def last():
-        shown = []
-        addon.showInfo = lambda text, **k: shown.append(text)
+        def look():
+            d = QApplication.activeModalWidget()
+            check("Stability (90%)" in d.text.text() and d.plot.graph is not None and "chance that you remember" in d.note.text(), "FSRS-7 card info opens")
+            check(not d.grab().isNull() and d.note.height() >= d.note.heightForWidth(d.note.width()), "its text has room")
+            d.reject()
+        step(look, 800)  # the window waits for the user
         addon.show_card_info(mw.col.get_card(ids["review"]))
-        check(shown and "Stability (90%)" in shown[0], "FSRS-7 card info opens")
         tools = [a.text() for a in mw.form.menuTools.actions()]
         check(any("FSRS-7" in t for t in tools), f"Tools menu entry present")
         check(len(answers) >= 2, f"answered {len(answers)} cards in the real reviewer")
@@ -336,9 +339,74 @@ def compare():
             cards.on_reviews = calculate
             check(stopped == [True] and tab2.result is None, "closing the window stops the calculation")
             check((mw.col.mod, mw.col.undo_status().last_step) == before, "comparing changes nothing")
-            progress_window()
+            main_screen()
         step(closed, 2500)
     step(drawn, 2000)
+
+
+def main_screen():
+    """Cards that come back later today, on Anki's main screen; and without it."""
+    col, state = mw.col, mw.col.db.all("select id, queue, type, due from cards where id in (select id from cards order by id desc limit 3)")
+    now = time.time()
+    for i, (cid, *_) in enumerate(state):
+        col.db.execute("update cards set queue = 1, type = 3, due = ? where id = ?", int(now + 60 * (i + 1)), cid)
+    today = now + 180 < col.sched.day_cutoff  # not in the last minutes of Anki's day
+    find = "(document.getElementById('fsrs7-coming-back') || {innerText: ''}).innerText + '|' + document.querySelectorAll('tr.deck').length"
+
+    def shown(text):
+        said, decks = text.split("|")
+        check((" back " in said or " back:" in said or "come back today" in said) == today and int(decks) > 0, f"on the main screen: {text!r}")
+        addon.apply_settings(dict(addon.get_config(), showComingBack=False))
+        step(lambda: mw.deckBrowser.web.evalWithCallback(find, hidden), 1500)
+
+    def hidden(text):
+        check(text.startswith("|") and not text.endswith("|0"), f"switched off in Settings: {text!r}")
+        addon.apply_settings(dict(addon.get_config(), showComingBack=True))
+        for cid, queue, kind, due in state:
+            col.db.execute("update cards set queue = ?, type = ?, due = ? where id = ?", queue, kind, due, cid)
+        step(insights, 1000)
+    mw.moveToState("deckBrowser")
+    step(lambda: mw.deckBrowser.web.evalWithCallback(find, shown), 2000)
+
+
+def insights():
+    """The Insights tab, from the menu: two cards open in Anki's real browser."""
+    from aqt import dialogs
+    added = []  # two cards forgotten twice this month, only for this test
+    for i, cid in enumerate(mw.col.db.list("select cid from revlog group by cid having min(id) < ? limit 2", int((time.time() - 40 * 86400) * 1000))):
+        for days in (3, 8):
+            added.append(int((time.time() - days * 86400) * 1000) + i)
+            mw.col.db.execute("insert into revlog values (?,?,-1,1,1,1,2500,30000,1)", added[-1], cid)
+    before = mw.col.mod, addon.get_config()
+    menu = next(a.menu() for a in mw.form.menuTools.actions() if a.text() == "FSRS-7 Sync")
+    wanted = []
+
+    def look():
+        d = QApplication.activeModalWidget()
+        d.findChild(QTabWidget).setCurrentWidget(d.insights)
+        step(lambda: use(d, d.insights), 1500)
+
+    def use(d, tab):
+        check(isinstance(tab.result, tuple) and tab.table.rowCount() == len(tab.result[0].cards) > 1, f"calculated in the background: {tab.result}"[:200])
+        tab.show_memory(tab.result[0].cards[0].id)
+        check(tab.plot.graph is not None and tab.view.currentIndex() == 1 and not tab.plot.grab().isNull(), "the memory of the first one")
+        tab.view.setCurrentIndex(0)
+        wanted.extend(tab.chosen())
+        tab.open.click()
+        step(browser, 2500)
+
+    def browser():
+        b = dialogs._dialogs["Browser"][1]
+        check(b is not None and b.isVisible() and QApplication.activeModalWidget() is None, "Settings closed and the browser opened")
+        found = list(b.table._model._items) if b else []
+        check(sorted(found) == sorted(wanted) and len(found) > 1, f"it shows these cards: {len(found)} of {len(wanted)}")
+        check((mw.col.mod, addon.get_config()) == before, "nothing was changed")
+        b.close()
+        for rid in added:
+            mw.col.db.execute("delete from revlog where id = ?", rid)
+        step(progress_window, 1000)
+    step(look, 1500)  # the window waits for the user
+    next(a for a in menu.actions() if a.text() == "Settings…").trigger()
 
 
 def progress_window():

@@ -8,7 +8,7 @@ import aqt
 from aqt.operations import QueryOp
 from aqt.qt import (
     QCheckBox, QColor, QComboBox, QFont, QFontMetricsF, QHBoxLayout, QHeaderView, QLabel, QPainter, QPalette, QPen, QPointF,
-    QRectF, QStackedWidget, Qt, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget,
+    QPolygonF, QRectF, QStackedWidget, Qt, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 from aqt.theme import theme_manager
 
@@ -16,7 +16,7 @@ from . import collection_ops as ops
 from . import comparison
 
 # checked for colour blindness and contrast on Anki's light and dark window
-COLORS = {"seven": ("#257de0", "#338ced"), "six": ("#f47230", "#e76624")}
+COLORS = {"seven": ("#257de0", "#338ced"), "six": ("#f47230", "#e76624"), "third": ("#00b894", "#00a888")}
 SIX, SEVEN, REAL = "FSRS-6", "FSRS-7", "What you really remembered"
 GRAPHS = ["How much you remember", "How reliable the predictions are", "Cards due in the next 30 days"]
 KINDS = ["All reviews", "After Again", "After Hard", "After Good", "After Easy", "New cards, first review"]
@@ -253,6 +253,13 @@ class Plot(QWidget):
                 p.drawText(QPointF(left, a.bottom() + high + 4), name)
                 end = left + wide
         self.draw_legend(p, ink, surface, high)
+        if getattr(g, "now", None) is not None:
+            wide = p.fontMetrics().horizontalAdvance("now")
+            p.setPen(QPen(soft, 1, Qt.PenStyle.DotLine))
+            p.drawLine(QPointF(self.px(g.now), a.top()), QPointF(self.px(g.now), a.bottom()))
+            p.setPen(soft)
+            left = self.px(g.now) + 4
+            p.drawText(QPointF(left if left + wide <= a.right() else left - wide - 8, a.bottom() - 5), "now")
         if self.at is not None:
             p.setPen(QPen(soft, 1))
             p.drawLine(QPointF(self.px(g.x[self.at]), a.top()), QPointF(self.px(g.x[self.at]), a.bottom()))
@@ -274,9 +281,7 @@ class Plot(QWidget):
         points = [None if v is None else QPointF(self.px(x), self.py(v)) for x, v in zip(self.graph.x, s.values)]
         if s.dots is None:
             p.setPen(self.pen(s, ink))
-            real = [q for q in points if q is not None]
-            for a, b in zip(real, real[1:]):
-                p.drawLine(a, b)
+            p.drawPolyline(QPolygonF([q for q in points if q is not None]))  # in one go, for even dashes
         marks = self.graph.sparse and not s.dashed or len(points) == 1  # every value is a point of its own
         for i, q in enumerate(points):
             if q is not None and (s.dots or marks or i == self.at and not s.dashed):
@@ -287,9 +292,11 @@ class Plot(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
 
     def draw_legend(self, p, ink, surface, high):
-        x = self.area().left()
+        x, y = self.area().left(), 10.0
         for s in self.graph.series:
-            y = 10.0
+            wide = 22 + p.fontMetrics().horizontalAdvance(s.name)
+            if x + wide > self.width() and x > self.area().left():
+                x, y = self.area().left(), y + high  # a second line
             if s.dots:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(self.color(s, ink))
@@ -300,13 +307,19 @@ class Plot(QWidget):
                 p.drawLine(QPointF(x, y), QPointF(x + 16, y))
             p.setPen(ink)
             p.drawText(QPointF(x + 22, y + p.fontMetrics().ascent() / 2 - 1), s.name)
-            x += 22 + p.fontMetrics().horizontalAdvance(s.name) + 18
+            x += wide + 18
 
     def draw_ends(self, p, ink, high):
         g = self.graph
         ends = sorted((self.py(s.values[-1]), g.form(s.values[-1])) for s in g.series)
         if len(ends) == 2 and ends[1][0] - ends[0][0] < high:
             ends = ends[:1] if ends[0][1] == ends[1][1] else []  # too close: the numbers are in the tooltip
+        if len(g.series) > 2:  # the first ones matter most
+            ends = []
+            for s in g.series:
+                y = self.py(s.values[-1])
+                if all(abs(y - other) >= high for other, _ in ends):
+                    ends.append((y, g.form(s.values[-1])))
         p.setPen(ink)
         for y, text in ends:
             p.drawText(QPointF(self.area().right() + 7, y + p.fontMetrics().ascent() / 2 - 1), text)

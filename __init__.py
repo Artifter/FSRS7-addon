@@ -11,7 +11,7 @@ import hashlib
 import os
 import time
 
-from aqt import gui_hooks, mw, utils
+from aqt import dialogs, gui_hooks, mw, utils
 from aqt.operations import CollectionOp, QueryOp
 from aqt.qt import (
     QTimer,
@@ -19,7 +19,8 @@ from aqt.qt import (
 )
 
 from . import collection_ops as ops
-from . import helper_compat, log_snapshot, names, optimizer, second_copy, settings_record, training
+from . import helper_compat, insights, log_snapshot, main_screen, names, optimizer, second_copy, settings_record, training
+from .insights_tab import CardInfo
 from .move_dialog import RescheduleDialog
 from .progress_window import ProgressDialog
 from .settings_dialog import SettingsDialog
@@ -87,12 +88,20 @@ def on_settings():
     d.deleteLater()  # else Anki's window keeps it until Anki closes
     if cfg:
         apply_settings(cfg)
+    if d.wanted:
+        dialogs.open("Browser", mw, search=("cid:" + ",".join(str(cid) for cid in d.wanted),))
+
+
+def refresh_main_screen():
+    if getattr(mw, "state", None) == "deckBrowser":
+        mw.deckBrowser.refresh()  # with or without the graph
 
 
 def apply_settings(cfg):
     was_on = get_config()["enabled"]
     ops.save_settings(mw.col, cfg)
     remember_settings()
+    refresh_main_screen()
     if not cfg["enabled"]:
         tooltip("FSRS-7 is off. Sync to turn it off on your other devices." if was_on else "FSRS-7 settings saved.")
         return
@@ -289,6 +298,7 @@ def on_pause():
         ops.pause(mw.col, undoable=True)
         remember_settings()
         mw.update_undo_actions()
+        refresh_main_screen()
         tooltip("FSRS-7 is off. Sync to turn it off on your other devices.")
 
 
@@ -325,6 +335,7 @@ def run_remove(intro=""):
 
     def done(out):
         remember_settings()
+        refresh_main_screen()
         showInfo(
             f"FSRS-7 removed from this collection: {out.cards} cards cleaned."
             "\nSync now, then sync your other devices before you study on them. Otherwise they can "
@@ -391,15 +402,28 @@ def show_card_info(card, parent=None):
         showInfo("This card has no FSRS-7 state yet (it gets one on its next answer, "
                  f"or with Tools › FSRS-7 Sync › “{names.REPAIR}”).", parent=parent)
         return
-    showInfo(
+    text = (
         "<b>FSRS-7</b><br>"
-        f"Stability (90%): {info['stability']:.2f} days<br>"
+        f"Stability (90%): {short_time(info['stability'])}<br>"
         f"Long-term / short-term stability: {short_time(info['long'])} / {short_time(info['short'])}<br>"
         f"Difficulty: {(info['difficulty'] - 1) / 9 * 100:.0f}% ({info['difficulty']:.2f})<br>"
         f"Retrievability now: {info['retrievability'] * 100:.1f}%<br>"
-        f"Interval at {info['retention']:.0%}: {info['interval']:.2f} days<br>"
-        f"Last answer: {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['last_answer']))}",
-        parent=parent, textFormat="rich", title="FSRS-7 card info")
+        f"Interval at {info['retention']:.0%}: {short_time(info['interval'])}<br>"
+        f"Last answer: {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['last_answer']))}")
+    memory = insights.memory(mw.col, card.id, get_config())
+    if memory is None:  # e.g. the review log is gone
+        return showInfo(text, parent=parent, textFormat="rich", title="FSRS-7 card info")
+    d = CardInfo(parent or mw, text, memory)
+    d.exec()
+    d.deleteLater()
+
+
+def on_main_screen(deck_browser, content):
+    try:
+        if get_config()["showComingBack"] and is_on():
+            content.stats = main_screen.html(mw.col) + content.stats  # right under the decks
+    except Exception as e:  # never in the way of Anki's main screen
+        print("FSRS-7 Sync: no graph on the main screen:", repr(e))
 
 
 def on_reviewer_menu(reviewer, menu):
@@ -852,6 +876,7 @@ def on_profile_open():
 def on_undo(changes):
     if _session["settled"]:
         remember_settings()  # undoing "Switch off" or "Remove" is a change made here too
+        refresh_main_screen()
 
 
 def is_on():
@@ -917,6 +942,7 @@ gui_hooks.reviewer_did_show_question.append(on_question)
 gui_hooks.reviewer_did_answer_card.append(on_answered)
 gui_hooks.addons_dialog_will_delete_addons.append(on_addons_will_delete)
 gui_hooks.reviewer_will_show_context_menu.append(on_reviewer_menu)
+gui_hooks.deck_browser_will_render_content.append(on_main_screen)
 gui_hooks.browser_will_show_context_menu.append(on_browser_menu)
 gui_hooks.browser_did_fetch_columns.append(on_browser_columns)
 gui_hooks.browser_did_fetch_row.append(on_browser_row)

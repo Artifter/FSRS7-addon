@@ -45,7 +45,7 @@ spec = importlib.util.spec_from_file_location("fsrs7_sync", os.path.join(ADDON, 
 addon = sys.modules["fsrs7_sync"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(addon)
 ops = addon.ops
-windows = [sys.modules["fsrs7_sync." + m] for m in ("settings_dialog", "charts", "move_dialog", "progress_window")]
+windows = [sys.modules["fsrs7_sync." + m] for m in ("settings_dialog", "charts", "move_dialog", "progress_window", "insights_tab")]
 done, rng = collections.Counter(), random.Random()
 
 
@@ -144,7 +144,7 @@ def poke(window):
             if rng.random() < 0.3:
                 app.processEvents()
     elif what == "button":
-        buttons = [b for b in visible(window, Q.QPushButton) if b.text().replace("&", "") not in ("Save", "Cancel", "Move cards", "Close")]
+        buttons = [b for b in visible(window, Q.QPushButton) if b.text().replace("&", "") not in ("Save", "Cancel", "Move cards", "Close") and "in the browser" not in b.text()]
         if buttons:
             rng.choice(buttons).click()
     elif what == "tab" and (tabs := window.findChild(Q.QTabWidget)):
@@ -162,7 +162,8 @@ def poke(window):
         tables[0].setCurrentCell(rng.randrange(-1, tables[0].rowCount()), 0)
     elif what == "size":
         window.resize(rng.randint(200, 1300), rng.randint(200, 900))
-    elif what == "hover" and (plot := getattr(window, "comparison", window)) and (plot := getattr(plot, "plot", None)) and plot.isVisible():
+    elif what == "hover" and (plots := visible(window, sys.modules["fsrs7_sync.charts"].Plot)):
+        plot = plots[0]
         QTest.mouseMove(plot, Q.QPoint(rng.randint(0, plot.width() - 1), rng.randint(0, plot.height() - 1)))
         plot.grab()
     elif what == "params" and hasattr(window, "params") and window.params.isVisible() and rng.random() < 0.3:
@@ -273,6 +274,27 @@ def progress_window():
     d.deleteLater()
 
 
+def card_info():
+    if not (cards := mw.col.db.list("select id from cards where type != 0")):
+        return
+    opened = []
+    addon.CardInfo.exec, addon.CardInfo.deleteLater = lambda self: opened.append(self), lambda self: None
+    addon.show_card_info(mw.col.get_card(rng.choice(cards)))
+    del addon.CardInfo.exec, addon.CardInfo.deleteLater  # Qt's own again
+    if not opened:
+        return  # no state yet
+    d = opened[0]
+    d.show()
+    for _ in range(rng.randint(1, 8)):
+        poke(d)
+        app.processEvents()
+        assert not hidden, hidden[0]
+        assert not squeezed(d), (d.size(), squeezed(d))
+    done["info"] += 1
+    d.reject()
+    d.deleteLater()
+
+
 failed, t0 = 0, time.time()
 for seed in range(FIRST, FIRST + SEEDS):
     rng.seed(seed)
@@ -289,6 +311,7 @@ for seed in range(FIRST, FIRST + SEEDS):
             settings_window()
             move_window()
             progress_window()
+            card_info()
             app.sendPostedEvents(None, Q.QEvent.Type.DeferredDelete)
             assert not mw.findChildren(addon.SettingsDialog) and not mw.findChildren(addon.RescheduleDialog) and not mw.findChildren(addon.ProgressDialog), "closed windows are gone"
             while later:  # what was still running ends after the window is closed

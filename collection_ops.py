@@ -58,6 +58,7 @@ DEFAULT_CONFIG = {
     "decks": [],
     "showLabel": True,  # a small "FSRS-7" on the cards it schedules, while you review
     "showDetails": False,  # with the card's difficulty and two stabilities under it
+    "showComingBack": True,  # on the main screen: when today's cards come back
     "optimizerEpochs": 9,  # passes over the data at most; the optimizer also stops after 400 steps
     # Avoid parameters that give tiny same-day intervals or huge interval jumps.
     "optimizerSchedulingPenalties": True,
@@ -161,7 +162,7 @@ def validate(cfg):
     if not (_whole(cfg.get("minLearningSecs")) and 1 <= cfg["minLearningSecs"] < 86400):
         return "minLearningSecs must be a whole number of seconds between 1 and 86399."
     for key in ("enabled", "fuzz", "fsrsLearningSteps", "onlyListedDecks",
-                "optimizerSchedulingPenalties", "showLabel", "showDetails"):
+                "optimizerSchedulingPenalties", "showLabel", "showDetails", "showComingBack"):
         if not isinstance(cfg.get(key), bool):
             return f"{key} must be true or false."
     for key in ("optimizerEpochs", "optimizerMaxReviews"):
@@ -419,14 +420,14 @@ def _ignore_before(col, where=""):
     return {cid: dates[did] for cid, did in col.db.all(f"select id, {home} from cards {where}") if did in dates}
 
 
-def read_histories(col):
-    """The histories of all cards. Anki keeps the log entries of deleted cards; they
-    don't count."""
+def read_histories(col, cid=None):
+    """The histories of all cards, or of one. Anki keeps the log entries of deleted cards;
+    they don't count."""
     rows = col.db.all(
         "select cid, id, ease, type, ivl, lastIvl, factor from revlog "
-        "where cid in (select id from cards) order by cid, id"
+        f"where cid in (select id from cards{'' if cid is None else f' where id = {int(cid)}'}) order by cid, id"
     )
-    return history.card_histories(rows, _ignore_before(col))
+    return history.card_histories(rows, _ignore_before(col, '' if cid is None else f'where id = {int(cid)}'))
 
 
 def training_histories(col, cfg, deck=None):

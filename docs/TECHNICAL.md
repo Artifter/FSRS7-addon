@@ -184,6 +184,26 @@ parameters.
   included. Earlier days are calculated for the cards that exist now. With more than 20,000
   cards the graph uses a part of them, scaled to end at the exact number.
 
+## Insights and the main screen
+All of this only reads. `insights.py` calculates for the **Insights** tab in Settings
+(`insights_tab.py`), `main_screen.py` draws the graph under the deck list.
+
+- **When today's cards come back:** learning cards that are due later on Anki's current day,
+  as a sentence and a graph of how many are back by when. Nothing is shown if there are
+  none, if FSRS-7 is off, or if it is switched off on the General tab (`showComingBack`;
+  it isn't part of the script). An error here never stops Anki's main screen.
+- **Cards that eat your time:** the time of every answer in the last 30 days, as Anki
+  recorded it. Listed are cards forgotten (Again) at least twice in that time, not counting
+  the day of their very first answer; suspended cards are left out. At most 20, the most
+  time first.
+- **Memory of a card**, also in **FSRS-7 card info**: the chance of recall after each of the
+  last 10 answers, replayed from the review history with the parameters in the window, until
+  the next answer; after the last one until the card is due or now. The two parts are the
+  curves of `s7` and `f7` alone; the chance is their weighted mean. Every interval is
+  equally wide.
+- Opening cards in the browser closes Settings first, because Anki's other windows can't be
+  used while it is open.
+
 ## Two copies on one computer
 Anki keeps a copy from a file in the folder `fsrs7_sync` and one from AnkiWeb in a folder
 named after its number, and runs both. At the start, the newest copy (of two equal ones that
@@ -206,6 +226,7 @@ python tests/test_log_snapshot.py .    # noticing edited histories
 node   tests/test_script.js .          # the scheduler script on its own
 python tests/test_comparison.py .      # FSRS-6 side against Anki's own, and the averages
 python tests/test_knowledge.py .       # the numbers of My progress, counted again the slow way
+python tests/test_insights.py .        # Insights and the main screen, counted again in another way
 python tests/test_e2e.py .             # real Anki backend, install to removal
 python tests/test_sync_conflict.py .   # two devices and Anki's sync server
 python tests/replay_check.py . DATA    # replay review logs, check every decision
