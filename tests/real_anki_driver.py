@@ -95,9 +95,19 @@ def answer_next():
         f"script_len={len(r._state_mutation_js or '')}")
     r.web.evalWithCallback("[document.readyState, typeof anki, typeof (window.anki && anki.mutateNextCardStates)].join(',')",
                            lambda res: log(f"  JS probe: {res}"))
+    label = "(e => e ? [e.textContent, e.parentNode === document.body, getComputedStyle(e).position].join() : '')(document.getElementById('fsrs7-sync-label'))"
+    r.web.evalWithCallback(label, lambda x: check(x == "FSRS-7 :),true,fixed", f"the label on the question: {x}"))
+    if os.environ.get("SHOTS"):
+        mw.grab().save(os.path.join(os.environ["SHOTS"], f"question{len(answers)}.png"))
     r._showAnswer()
 
     def press():
+        r.web.evalWithCallback(label, lambda x: check(x == "FSRS-7 :),true,fixed", f"the label on the answer: {x}"))
+        if os.environ.get("SHOTS"):
+            mw.grab().save(os.path.join(os.environ["SHOTS"], f"answer{len(answers)}.png"))
+        step(rate, 300)
+
+    def rate():
         rating = [3, 3, 1, 3][len(answers)]
         t_answer = time.time()
         r._answerCard(rating)  # saved by a background operation
@@ -208,6 +218,10 @@ def study(front, rating, then):
 
     def answer():
         check(mw.reviewer.card is not None and mw.reviewer.card.id == cid, f"{front}: shown")
+        mw.reviewer.web.evalWithCallback("(document.getElementById('fsrs7-sync-label') || {}).textContent", lambda x: check(
+            x == ("FSRS-7 :( Anki’s own interval" if front == "broken script" else "FSRS-7 :)"), f"{front}: the label: {x}"))
+        if os.environ.get("SHOTS"):
+            mw.grab().save(os.path.join(os.environ["SHOTS"], f"{front}.png"))
         mw.reviewer._showAnswer()
         step(lambda: (mw.reviewer._answerCard(rating), step(lambda: then(cid), 1500)), 1000)
     step(answer, 5000)

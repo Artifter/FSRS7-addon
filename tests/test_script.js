@@ -227,3 +227,34 @@ const rust = JSON.parse(fs.readFileSync(require('path').join(__dirname, 'fsrs_rs
   if (said.length !== 7 || !said[0].includes('damaged parameters')) throw new Error(said.join());
   console.log("damaged parameters -> Anki's own intervals: OK");
 }
+// The label on the card: there when FSRS-7 schedules it, and never in the way of scheduling.
+{
+  const copy = x => JSON.parse(JSON.stringify(x)), nexts = [relrn, rv(9), rv(12), rv(20)], state = {s7:21.5,f7:237,d7:5,t7:Math.floor(Date.now()/1000)-10*86400};
+  const go = (extra, cd) => run(rv(10), copy(nexts), cd || state, extra);
+  const plain = go({fuzz:false}), all = [], said = [], real = console.error;
+  const texts = () => all.map(e => e.textContent).join('|');
+  const body = {appendChild: e => { e.parentNode = body; all.push(e); }, removeChild: e => all.splice(all.indexOf(e), 1)};
+  const page = {body, getElementById: id => all.find(e => e.id === id) || null, createElement: () => ({style: {}, setAttribute() {}})};
+  const same = (r, what) => { if (JSON.stringify([r.states, r.customData]) !== JSON.stringify([plain.states, plain.customData])) throw new Error('label changed scheduling: ' + what); };
+  const label = (want, what) => { if (texts() !== want) throw new Error(`label ${what}: "${texts()}" instead of "${want}"`); };
+  const clock = Date.now, at = clock(); Date.now = () => at; // the same second for all
+  plain.customData = go({fuzz:false}).customData;
+  global.document = page;
+  console.error = (...x) => said.push(x.join(' '));
+  same(go({fuzz:false}), 'on'); label('FSRS-7 :)', 'on');
+  same(go({fuzz:false}), 'again'); label('FSRS-7 :)', 'only one');
+  go({onlyListedDecks:true}); label('', 'gone in a deck FSRS-7 leaves to Anki');
+  go({}); go({enabled:false}); label('', 'gone when off');
+  go({}); same(go({fuzz:false, showLabel:false}), 'switched off'); label('', 'switched off');
+  const bad = go({params:[1]}); label('FSRS-7 :( Anki\u2019s own interval', 'after an error');
+  if (bad.states.good.normal.review.scheduledDays !== 12) throw new Error('not Anki\'s interval');
+  if (said.length !== 1) throw new Error(said.join());
+  go({}); label('FSRS-7 :)', 'right again');
+  for (const broken of [{}, {body: null}, {body: {}, getElementById() { throw new Error('x'); }}, {body: {}, getElementById: () => null, createElement: () => null}, null]) {
+    global.document = broken;
+    same(go({fuzz:false}), 'broken page');
+  }
+  if (said.length !== 1) throw new Error('a missing label is no error: ' + said.join());
+  delete global.document; console.error = real; Date.now = clock;
+  console.log('label on the card, scheduling the same with and without: OK');
+}

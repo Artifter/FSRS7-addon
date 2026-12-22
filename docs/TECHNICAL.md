@@ -35,6 +35,10 @@ tests compare both with values from it.
 Saved in the collection, so they sync. **Schedule with FSRS-7** off does the same as
 **Switch FSRS-7 off for now** in the menu.
 
+- **The label on cards:** the script adds **FSRS-7 :)** to the reviewer's page after it has
+  set the intervals, so it only appears where the script ran for that card. If the script
+  fails, it says **FSRS-7 :(** and Anki's own interval is used. The label is outside the
+  card's text, ignores clicks and isn't read out. If it can't be drawn, nothing else changes.
 - **Decks:** a rule covers its subdecks, and the closest rule wins. Values left at
   "Same as all" follow the General tab. Rules remember the deck's id and follow
   renames; a deck renamed on a phone is updated when a computer with the add-on
@@ -164,7 +168,7 @@ optimized.
 
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.4.1`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.5.0`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;

@@ -8,9 +8,11 @@
   // after this block still runs.
   var names4 = ["again", "hard", "good", "easy"];
   var backup = JSON.stringify({ states: states, customData: customData });
+  var label = "";
   try {
-    fsrs7Schedule();
+    if (fsrs7Schedule()) label = "FSRS-7 :)";
   } catch (e) {
+    label = "FSRS-7 :( Anki\u2019s own interval";
     var b = JSON.parse(backup);
     for (var i = 0; i < names4.length; i++) {
       states[names4[i]] = b.states[names4[i]];
@@ -19,7 +21,30 @@
     if (typeof console !== "undefined" && console.error) console.error("FSRS-7 Sync:", e);
     if (typeof window !== "undefined") window.fsrs7SyncError = String(e); // shown by the add-on
   }
+  try {
+    fsrs7Label(label);
+  } catch (e) {} // only decoration: the answer is scheduled all the same
 })();
+
+// A small faint label in the corner of the card, on every device: whether FSRS-7
+// schedules the card being shown. None on cards it leaves to Anki.
+function fsrs7Label(text) {
+  if (typeof document === "undefined" || !document.body) return;
+  var el = document.getElementById("fsrs7-sync-label");
+  if (!text || FSRS7_CONFIG.showLabel === false) {
+    if (el) el.parentNode.removeChild(el);
+    return;
+  }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "fsrs7-sync-label";
+    el.setAttribute("aria-hidden", "true"); // not read out with every card
+    el.style.cssText = "position:fixed;right:8px;bottom:5px;margin:0;font:11px sans-serif;color:inherit;" +
+      "opacity:.45;direction:ltr;pointer-events:none;-webkit-user-select:none;user-select:none";
+    document.body.appendChild(el); // outside the card's own text, which Anki replaces
+  }
+  el.textContent = text;
+}
 
 function fsrs7Schedule() {
   var C = FSRS7_CONFIG;
@@ -227,4 +252,5 @@ function fsrs7Schedule() {
   if (days.hard && days.good && days.good.ivl <= days.hard.ivl) days.good.ivl = Math.min(days.hard.ivl + 1, maxIvl);
   if (days.good && days.easy && days.easy.ivl <= days.good.ivl) days.easy.ivl = Math.min(days.good.ivl + 1, maxIvl);
   for (var key in days) days[key].st.scheduledDays = days[key].ivl;
+  return true;
 }

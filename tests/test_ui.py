@@ -318,6 +318,12 @@ full = dict(ops.get_config(col), retention=0.875, maxInterval=400, onlyListedDec
             decks=[{"deck": "Exam", "id": exam, "retention": 0.93, "maxInterval": 60, "params": own}, {"deck": "Default"}])
 for cfg in (ops.get_config(col), full, dict(ops.DEFAULT_CONFIG)):
     assert addon.SettingsDialog(None, cfg, names).value() == cfg, "opening and saving changes nothing"
+for on in (True, False):  # the label on the cards, also in settings from before it existed
+    d = addon.SettingsDialog(None, dict(full, showLabel=on), names)
+    assert d.label.isChecked() == on
+    d.label.setChecked(not on)
+    assert d.value() == dict(full, showLabel=not on) and f'"showLabel": {json.dumps(not on)}' in ops.build_block(d.value())
+assert ops.DEFAULT_CONFIG["showLabel"] and ops.validate(dict(full, showLabel="yes")) and ops.without_damage(dict(full, showLabel=None))["showLabel"]
 d = addon.SettingsDialog(None, full, names)
 d.enabled.setChecked(False)
 d.retention.setValue(85.5)
