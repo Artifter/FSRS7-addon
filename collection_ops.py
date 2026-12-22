@@ -166,19 +166,18 @@ def build_block(cfg):
     ])
 
 
-def strip_block(script, legacy=False):
+def strip_block(script):
     """The script without our block, byte for byte as the user's own code was.
 
     We always insert `block + "\\n"` in front of the existing code, so removing
-    exactly that restores it. Version 1 inserted "\\n\\n" (legacy=True).
+    exactly that restores it.
     """
     if BEGIN not in script or END not in script:
         return script
     a = script.index(BEGIN)
     b = script.index(END) + len(END)
-    for _ in range(2 if legacy else 1):
-        if script[b:b + 1] == "\n":
-            b += 1
+    if script[b:b + 1] == "\n":
+        b += 1
     return script[:a] + script[b:]
 
 
@@ -205,6 +204,7 @@ def save_settings(col, cfg, undoable=False, by_user=True, based_on=()):
     just upkeep. `based_on`: lineages of other versions it settles."""
     saved = col.get_config(CONFIG_KEY, None)
     cfg = dict(cfg, schemaVersion=SCHEMA_VERSION, scriptVersion=SCRIPT_VERSION)
+    cfg.pop("memoryRepairNeeded", None)  # from test versions before 1.0
     if cfg.get("enabled"):
         cfg.pop("removed", None)
     link_decks(col, cfg)
@@ -792,49 +792,13 @@ def equivalent_power_stability(interval, retention, decay):
     return interval * factor / (retention ** (1 / decay) - 1)
 
 
-# ---------------------------------------------------------------- removal & repair
+# ---------------------------------------------------------------- removal
 
 def fsrs_enabled(col):
     return bool(col.get_config("fsrs", False))
 
 
-def _restore_anki_memory_state(col, card, fsrs_on):
-    """Set Anki's memory state to what Anki itself computes from the review log
-    (FSRS on), or clear it like Anki does when FSRS is off. True if changed."""
-    from anki.cards import FSRSMemoryState
-
-    before = card.memory_state
-    if fsrs_on:
-        cms = col.compute_memory_state(card.id)
-        if cms.stability is None:
-            new = None
-        else:
-            new = FSRSMemoryState(stability=cms.stability, difficulty=cms.difficulty)
-    else:
-        new = None
-    if (before is None) != (new is None) or (
-        before is not None and (abs(before.stability - new.stability) > 1e-4
-                                or abs(before.difficulty - new.difficulty) > 1e-4)):
-        card.memory_state = new
-        return True
-    return False
-
-
-def repair_memory_states(col):
-    """Version 1 wrote FSRS-7 values into Anki's memory state. Put back Anki's own
-    values on every card the add-on touched. One undo step."""
-    fsrs_on = fsrs_enabled(col)
-    changed = [c for c in cards_with_states(col) if _restore_anki_memory_state(col, c, fsrs_on)]
-    undo = col.add_custom_undo_entry("FSRS-7: restore Anki memory states")
-    if changed:
-        col.update_cards(changed)
-    cfg = col.get_config(CONFIG_KEY, None)
-    if cfg is not None:
-        col.set_config(CONFIG_KEY, dict(cfg, memoryRepairNeeded=False), undoable=True)
-    return SimpleNamespace(changes=col.merge_undo_entries(undo), count=len(changed))
-
-
-def remove_from_collection(col, repair_memory=False, forget_settings=False, by_user=True):
+def remove_from_collection(col, forget_settings=False, by_user=True):
     """Undo everything the add-on put into the collection. One undo step.
 
     - our block is cut out of the custom scheduling script (your own code stays
@@ -842,20 +806,10 @@ def remove_from_collection(col, repair_memory=False, forget_settings=False, by_u
     - s7/f7/d7/t7 are removed from customData (other keys stay);
     - settings are switched off but kept (they hold your optimized parameters);
       with forget_settings only a note stays that FSRS-7 was removed, so that
-      other computers with the add-on don't bring it back;
-    - repair_memory: also restore Anki's own memory states (only needed after
-      version 1 of the add-on).
+      other computers with the add-on don't bring it back.
     Review log, notes and every other card field are not touched.
     """
-    fsrs_on = fsrs_enabled(col)
-    changed, fixed = [], 0
-    for card in cards_with_states(col):
-        touched = strip_card_keys(card)
-        if repair_memory and _restore_anki_memory_state(col, card, fsrs_on):
-            fixed += 1
-            touched = True
-        if touched:
-            changed.append(card)
+    changed = [card for card in cards_with_states(col) if strip_card_keys(card)]
 
     undo = col.add_custom_undo_entry("Remove FSRS-7 Sync from collection")
     script = col.get_config(SCRIPT_KEY, "") or ""
@@ -864,7 +818,7 @@ def remove_from_collection(col, repair_memory=False, forget_settings=False, by_u
         col.set_config(SCRIPT_KEY, strip_block(script), undoable=True)
     saved = col.get_config(CONFIG_KEY, None)
     if saved is not None:
-        cfg = dict(saved, enabled=False, removed=True, memoryRepairNeeded=False)
+        cfg = dict(saved, enabled=False, removed=True)
         if forget_settings:
             cfg = {k: v for k, v in cfg.items() if k not in settings_record.content(DEFAULT_CONFIG) or k == "enabled"}
         if by_user:
@@ -874,28 +828,17 @@ def remove_from_collection(col, repair_memory=False, forget_settings=False, by_u
     if changed:
         col.update_cards(changed)
     return SimpleNamespace(
-        changes=col.merge_undo_entries(undo), cards=len(changed),
-        memory_fixed=fixed, script_removed=had_script,
-    )
+        changes=col.merge_undo_entries(undo), cards=len(changed), script_removed=had_script)
 
 
 def migrate(col):
-    """Bring a collection set up by an older version up to date.
-    Returns True if version 1 left FSRS-7 values in Anki's memory states."""
+    """Bring settings saved by an older version up to date."""
     saved = col.get_config(CONFIG_KEY, None)
-    if saved is None:
-        return False
-    version = saved.get("schemaVersion", 1)
-    if version >= SCHEMA_VERSION:
-        return bool(saved.get("memoryRepairNeeded"))
+    version = (saved or {}).get("schemaVersion", 1)
+    if saved is None or version >= SCHEMA_VERSION:
+        return
     cfg = dict(DEFAULT_CONFIG)
     cfg.update(saved)
-    if version < 2:
-        script = col.get_config(SCRIPT_KEY, "") or ""
-        if BEGIN in script:
-            # version 1 separated its block with "\n\n" and trimmed the user's code
-            col.set_config(SCRIPT_KEY, strip_block(script, legacy=True))
-        cfg["memoryRepairNeeded"] = True
     if version < 3 and cfg.get("optimizerEpochs") == 5:
         cfg["optimizerEpochs"] = 9  # the old default; fsrs-rs trains FSRS-7 for 9 epochs
     if version < 4 and cfg.get("optimizerMaxReviews") == 200000:
@@ -910,9 +853,6 @@ def migrate(col):
                 holder["params"] = optimizer.clip([x if _num(x) else 0.0 for x in holder["params"]])
     cfg["schemaVersion"] = SCHEMA_VERSION
     col.set_config(CONFIG_KEY, cfg)
-    if version < 2 and cfg.get("enabled"):
-        save_settings(col, cfg, by_user=False)
-    return bool(cfg.get("memoryRepairNeeded"))
 
 
 def card_fsrs7_info(col, card, cfg=None):

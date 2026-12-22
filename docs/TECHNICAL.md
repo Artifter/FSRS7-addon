@@ -113,13 +113,9 @@ It trains on the cards that will use the parameters: not on decks with their own
 decks FSRS-7 isn't used for, not on suspended cards (as in Anki), and not on the
 reviews of deleted cards, which Anki keeps in its log.
 
-## Upgrading from version 1
-Version 1 stored FSRS-7 values in Anki's own memory state. On first start, the
-add-on offers to restore the values Anki computes from your review history.
-
 ## Building and releasing
-`./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`
-to the date, tag that commit `v<date>` and attach `fsrs7_sync.ankiaddon`.
+`./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
+tag that commit with the same number (e.g. `1.0.1`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;

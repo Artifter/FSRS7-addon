@@ -343,10 +343,6 @@ class RemoveDialog(QDialog):
             "It can be undone with Edit › Undo. Sync afterwards so your other devices follow.\n\n"
             "Sync your other devices before you start: Anki keeps the newer copy of a card changed on\n"
             "two devices, so answers given elsewhere and not yet synced would be overridden.\n"))
-        cfg = mw.col.get_config(ops.CONFIG_KEY, None) or {}
-        self.repair = QCheckBox("Also restore Anki's own memory states (needed after version 1 of this add-on)")
-        self.repair.setChecked(bool(cfg.get("memoryRepairNeeded")))
-        lay.addWidget(self.repair)
         self.forget = QCheckBox("Also delete the add-on's saved settings and parameters (cannot be undone)")
         lay.addWidget(self.forget)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -361,32 +357,24 @@ def run_remove(intro=""):
     d = RemoveDialog(mw, intro)
     if not d.exec():
         return False
-    repair, forget = d.repair.isChecked(), d.forget.isChecked()
+    forget = d.forget.isChecked()
 
     def done(out):
         remember_settings()
         showInfo(
-            f"FSRS-7 removed from this collection: {out.cards} cards cleaned"
-            + (f", {out.memory_fixed} memory states restored" if out.memory_fixed else "")
-            + ".\nSync now, then sync your other devices before you study on them. Otherwise they can "
+            f"FSRS-7 removed from this collection: {out.cards} cards cleaned."
+            "\nSync now, then sync your other devices before you study on them. Otherwise they can "
             "bring FSRS-7 back. While the add-on is installed, it notices that and removes it again.\n\n"
             "To go back to FSRS-6: Deck Options › FSRS, Optimize, tick “Reschedule cards on change”, Save."
         )
 
-    CollectionOp(mw, lambda col: ops.remove_from_collection(col, repair, forget)).success(
+    CollectionOp(mw, lambda col: ops.remove_from_collection(col, forget)).success(
         done).run_in_background()
     return True
 
 
 def on_remove():
     run_remove()
-
-
-def on_repair():
-    if askUser("Restore Anki's own memory state on every card the add-on touched, computed by Anki "
-               "from your review history? (Only needed after version 1 of this add-on.)"):
-        CollectionOp(mw, ops.repair_memory_states).success(
-            lambda out: tooltip(f"{out.count} memory states restored.")).run_in_background()
 
 
 def _has_traces():
@@ -780,7 +768,7 @@ def settle_settings():
             showWarning(NEWER_ELSEWHERE)
         return
     text, before = check_settings(), col.db.scalar("select mod from col")
-    needs_repair = ops.migrate(col)
+    ops.migrate(col)
     saved = col.get_config(ops.CONFIG_KEY, None)
     if saved and "retention" in saved and ops.validate(get_config()) is None:  # else deleted on Remove
         ops.save_settings(col, get_config(), by_user=False)
@@ -788,13 +776,6 @@ def settle_settings():
     # e.g. a deck renamed on the phone: its rule has to reach the phone. If another
     # device syncs first, Anki's server overwrites it with the old settings again.
     corrected = col.db.scalar("select mod from col") != before
-    if needs_repair and not _session.get("repair_asked"):
-        _session["repair_asked"] = True
-        if askUser("FSRS-7 Sync was updated. Version 1 wrote FSRS-7 values into Anki's own "
-                   "memory states. This version leaves them to Anki.\n\nRestore Anki's own memory "
-                   "states now (computed by Anki from your review history)?"):
-            CollectionOp(mw, ops.repair_memory_states).success(
-                lambda out: tooltip(f"{out.count} memory states restored.")).run_in_background()
     if saved and saved.get("enabled"):
         warn_other_scheduler()
     if text and saved.get("removed"):
@@ -879,7 +860,6 @@ def setup_menu():
         ("Remove FSRS-7 from collection…", on_remove),
         (None, None),
         ("Rebuild memory states from history…", run_rebuild),
-        ("Restore Anki memory states (after version 1)…", on_repair),
     ]:
         if label is None:
             menu.addSeparator()

@@ -218,8 +218,7 @@ try:
         pc.sync()
         mine = pc.col.get_config("fsrs7SyncConfig")
         pc.addon.RemoveDialog = lambda *a: types.SimpleNamespace(
-            exec=lambda: True, repair=types.SimpleNamespace(isChecked=lambda: False),
-            forget=types.SimpleNamespace(isChecked=lambda: forget))
+            exec=lambda: True, forget=types.SimpleNamespace(isChecked=lambda: forget))
         pc.addon.on_remove()
         left = pc.col.get_config("fsrs7SyncConfig")
         check(("params" in left) != forget and not left["enabled"], f"settings kept or forgotten: {list(left)}")

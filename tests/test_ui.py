@@ -139,16 +139,16 @@ row = types.SimpleNamespace(cells=[types.SimpleNamespace(text="") for _ in range
 addon.on_browser_row(card.id, False, row, ["fsrs7_s90", "question", "fsrs7_r"])
 assert row.cells[0].text.endswith("d") and row.cells[1].text == "" and row.cells[2].text.endswith("%")
 
-# profile open with a version-1 collection asks to repair
-os.remove(addon._record_path())  # version 1 kept no copy of the settings
-col.set_config(ops.CONFIG_KEY, {"enabled": True, "params": ops.DEFAULT_CONFIG["params"], "retention": 0.9})
-col.set_config(ops.SCRIPT_KEY, ops.build_block(ops.get_config(col)) + "\n\nvar mine = 1;")
-asked = []
-addon.askUser = lambda text, **k: asked.append(text) or False
+# profile open with settings from the first test version: brought up to date without a question
+os.remove(addon._record_path())
+col.set_config(ops.CONFIG_KEY, {"enabled": True, "params": ops.DEFAULT_CONFIG["params"], "retention": 0.9, "memoryRepairNeeded": True})
+col.set_config(ops.SCRIPT_KEY, ops.build_block(ops.get_config(col)) + "\nvar mine = 1;")
+addon.askUser = lambda text, **k: 1 / 0
 warned = []
 addon.showWarning = lambda text, **k: warned.append(text)
 addon.on_profile_open()
-assert asked and "Version 1" in asked[0]
+saved = col.get_config(ops.CONFIG_KEY)
+assert saved["schemaVersion"] == ops.SCHEMA_VERSION and "memoryRepairNeeded" not in saved
 assert ops.strip_block(col.get_config(ops.SCRIPT_KEY)) == "var mine = 1;"
 assert len(warned) == 1 and "FSRS Helper" in warned[0], warned  # a Helper it couldn't connect to
 addon.patch_fsrs_helper()
@@ -641,16 +641,15 @@ addon.warn_other_scheduler()
 assert len(warned) == 2, "changed code: warned again"
 # settings from version 2: the old default of 5 optimizer epochs becomes fsrs-rs's 9; a chosen value stays
 for before, after in ((5, 9), (3, 3)):
-    col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=2, optimizerEpochs=before,
-                                        memoryRepairNeeded=False))
-    assert ops.migrate(col) is False
+    col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=2, optimizerEpochs=before))
+    assert ops.migrate(col) is None
     saved = col.get_config(ops.CONFIG_KEY)
     assert saved["optimizerEpochs"] == after and saved["schemaVersion"] == ops.SCHEMA_VERSION, saved
 for before, after in ((200000, 1000000), (50000, 50000)):  # same for the review limit
     col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=3, optimizerMaxReviews=before))
-    assert ops.migrate(col) is False and ops.get_config(col)["optimizerMaxReviews"] == after
+    assert ops.migrate(col) is None and ops.get_config(col)["optimizerMaxReviews"] == after
 col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=4, maxInterval=30.5))  # was accepted before
-assert ops.migrate(col) is False and ops.get_config(col)["maxInterval"] == 30 and ops.validate(ops.get_config(col)) is None
+assert ops.migrate(col) is None and ops.get_config(col)["maxInterval"] == 30 and ops.validate(ops.get_config(col)) is None
 bad = current[:25] + [0] + current[26:]  # was accepted before, and no card got an interval
 col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=7, params=bad, decks=[{"deck": "Default", "params": bad}]))
 ops.migrate(col)

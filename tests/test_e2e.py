@@ -7,13 +7,12 @@ states, the collection's custom scheduling script (run in node), then Anki's
 own answer_card. The checks are about leaving no trace:
 - every answer keeps Anki's own memory state (FSRS-6, or none when FSRS is
   off), so the review log holds exactly what Anki itself writes;
-- the rebuild only adds customData keys; its reschedule uses Anki's Set due date
-  and both can be undone;
+- the rebuild only adds customData keys, rescheduling only changes intervals and
+  due dates, and both can be undone;
 - removal restores the user's own scheduling code byte for byte, strips only our
   customData keys, leaves the review log, notes and untouched cards identical;
 - after removal, rescheduling with FSRS-6 through Deck Options works and every
-  memory state equals what Anki computes from the review log;
-- upgrading from version 1 repairs what version 1 wrote.
+  memory state equals what Anki computes from the review log.
 """
 import collections
 import json
@@ -724,24 +723,4 @@ check(set(edited) == set(col.db.list("select id from cards where did = ? and typ
 check(not ops.cards_to_repair(col, snap, skip=skip)[0], "once")
 print(f"“Ignore cards reviewed before” like Anki OK {dict(kinds)}")
 
-# ------------------------------------------------------------------ version 1 upgrade
-col = new_col()
-col.set_config("fsrs", True)
-cid = add_card(col, 1, "v1")
-for r in (CardAnswer.GOOD, CardAnswer.GOOD):
-    answer(col, cid, r)
-v1_cfg = {k: v for k, v in ops.DEFAULT_CONFIG.items() if k in ops.SCRIPT_KEYS}
-col.set_config(ops.CONFIG_KEY, v1_cfg)
-col.set_config("cardStateCustomizer", ops.build_block(v1_cfg) + "\n\n" + "var mine = 1;")
-card = col.get_card(cid)
-card.custom_data = '{"s7":5,"f7":4,"d7":3,"t7":1}'
-card.memory_state = FSRSMemoryState(stability=123.0, difficulty=2.0)  # what version 1 wrote
-col.update_card(card)
-check(ops.migrate(col) is True, "version 1 detected")
-check(col.get_config("cardStateCustomizer").endswith("\nvar mine = 1;")
-      and ops.strip_block(col.get_config("cardStateCustomizer")) == "var mine = 1;", "v1 script migrated")
-ops.repair_memory_states(col)
-check(close(stored(col, cid), computed(col, cid)), "v1 memory state repaired to Anki's own")
-check(ops.migrate(col) is False, "repair flag cleared")
-print("version 1 upgrade and repair OK")
 print(f"E2E OK ({ok_count} checks)")

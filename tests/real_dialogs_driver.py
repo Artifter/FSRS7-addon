@@ -48,7 +48,6 @@ def optimize(better, error=None):
 ops.rebuild_states = slowly(ops.rebuild_states)
 ops.check_collection = slowly(ops.check_collection)
 ops.remove_from_collection = slowly(ops.remove_from_collection)
-ops.repair_memory_states = slowly(ops.repair_memory_states)
 STEPS = [
     ("optimize, better", lambda: optimize(True)),
     ("optimize, not better", lambda: optimize(False)),
@@ -57,7 +56,6 @@ STEPS = [
     ("rebuild", addon.run_rebuild),
     ("reschedule", addon.run_reschedule),
     ("check", addon.run_check),
-    ("restore memory states", addon.on_repair),
     ("remove", addon.on_remove),
 ]
 opened = {}
