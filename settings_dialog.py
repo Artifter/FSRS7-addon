@@ -1,13 +1,15 @@
 """The settings form (Tools › FSRS-7 Sync › Settings…)."""
+import aqt
+from aqt.operations import QueryOp
 from aqt.qt import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
-    QHeaderView, QInputDialog, QLabel, QPlainTextEdit, QPushButton, QSpinBox, QTableWidget,
-    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QEvent, QFormLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, Qt, QTableWidget,
+    QTableWidgetItem, QTabWidget, QTimer, QVBoxLayout, QWidget,
 )
-from aqt.utils import showWarning
+from aqt.utils import askUser, showWarning
 
 from . import collection_ops as ops
-from . import names
+from . import training
 from .charts import ComparisonTab
 
 SHARED = "Same as all"
@@ -20,27 +22,98 @@ def _check(text, on):
     return box
 
 
+class _Field:
+    """What both kinds of number fields do:
+    - a click or Tab selects the number, so typing replaces it;
+    - the mouse wheel changes nothing unless the field was clicked;
+    - Enter confirms the number and doesn't save and close the window;
+    - with `shared`, the lowest value means "same as all decks". It shows what that is,
+      the arrows start from there, and emptying the field returns to it."""
+    shared = None  # the value of all decks
+
+    def setup(self, low, high, suffix, value, off=None):
+        self.low = low
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.lineEdit().installEventFilter(self)
+        self.setSuffix(suffix)
+        self.setRange(low if off is None else off, high)
+        self.setValue(off if value is None else value)
+        if off is not None:
+            self.lineEdit().textChanged.connect(self.emptied)
+
+    def is_shared(self):
+        return self.shared is not None and self.value() < self.low
+
+    def follow(self, shared):
+        """All decks have another value now."""
+        self.shared = shared
+        self.setSpecialValueText(f"{SHARED} ({self.textFromValue(shared)}{self.suffix()})")
+
+    def emptied(self, text):
+        if not text.replace(self.suffix().strip(), "").strip():
+            self.setValue(self.minimum())
+            self.selectAll()
+
+    def stepBy(self, steps):
+        start = self.shared if self.is_shared() else self.value()
+        self.setValue(max(self.low, start + steps * self.singleStep()))
+        self.selectAll()
+
+    def stepEnabled(self):
+        if self.is_shared():
+            return QAbstractSpinBox.StepEnabledFlag.StepUpEnabled | QAbstractSpinBox.StepEnabledFlag.StepDownEnabled
+        return super().stepEnabled()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonRelease and not self.lineEdit().hasSelectedText():
+            # digits typed in the middle of a number would mostly be refused: 8|5 and a 9 is over 99
+            QTimer.singleShot(0, self.selectAll)
+        return super().eventFilter(watched, event)
+
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()  # scrolls the list instead
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.interpretText()
+            self.selectAll()
+            return
+        if event.text().isdigit() and self.lineEdit().text() == self.specialValueText():
+            self.selectAll()  # typing replaces "Same as all", wherever the cursor is
+        super().keyPressEvent(event)
+
+
+class PercentField(_Field, QDoubleSpinBox):
+    def validate(self, text, pos):
+        point = self.locale().decimalPoint()  # both 87.5 and 87,5 work, whatever the language
+        return super().validate(text.replace(",", point).replace(".", point), pos)
+
+
+class NumberField(_Field, QSpinBox):
+    pass
+
+
+class _Choice(QComboBox):
+    def wheelEvent(self, event):
+        event.ignore()  # not by accident while scrolling
+
+
 def _percent(value, shared=False):
-    """Desired retention; with `shared`, the lowest setting means "same as all decks"."""
-    box = QDoubleSpinBox()
+    """Desired retention in percent."""
+    box = PercentField()
     box.setDecimals(1)
     box.setSingleStep(0.5)
-    box.setSuffix(" %")
-    box.setRange(49.9 if shared else 50, 99)
-    if shared:
-        box.setSpecialValueText(SHARED)
-    box.setValue(49.9 if value is None else value * 100)
+    box.setup(50, 99, " %", None if value is None else value * 100, off=49.9 if shared else None)
     return box
 
 
 def _number(value, low, high, suffix="", shared=False):
-    box = QSpinBox()
-    box.setRange(0 if shared else low, high)
-    box.setSuffix(suffix)
+    box = NumberField()
     box.setGroupSeparatorShown(True)
-    if shared:
-        box.setSpecialValueText(SHARED)
-    box.setValue(int(value or 0))
+    box.setup(low, high, suffix, int(value) if value else None, off=0 if shared else None)
     return box
 
 
@@ -61,12 +134,109 @@ def _note(text):
     return label
 
 
+class OptimizePanel(QWidget):
+    """Optimizes with the settings in the window. The result goes into the window too: Save keeps it."""
+
+    def __init__(self, settings, use, busy):
+        super().__init__()
+        self.settings, self.use, self.busy = settings, use, busy
+        self.run, self.running = 0, False
+        self.target, self.button = _Choice(), QPushButton("Optimize")
+        self.button.setAutoDefault(False)
+        self.button.clicked.connect(lambda _=False: self.stop("Stopped. Nothing was changed.") if self.running
+                                    else self.start())
+        self.bar, self.status = QProgressBar(), _note("")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.bar.setVisible(False)
+        self.status.setVisible(False)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Learn from the reviews of:"))
+        row.addWidget(self.target, 1)
+        row.addWidget(self.button)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(row)
+        lay.addWidget(self.bar)
+        lay.addWidget(self.status)
+
+    def offer(self, cfg):
+        """The decks that can be chosen; the choice stays if it's still there."""
+        chosen = self.target.currentText() if self.target.currentIndex() > 0 else None
+        self.target.clear()
+        self.target.addItems(training.targets(cfg))
+        self.target.setCurrentIndex(max(0, self.target.findText(chosen)) if chosen else 0)
+
+    def say(self, text):
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
+
+    def set_running(self, running):
+        self.running = running
+        self.button.setText("Stop" if running else "Optimize")
+        self.target.setEnabled(not running)
+        self.bar.setVisible(running)
+        self.bar.setRange(0, 0)  # until the first step: "working"
+        self.busy(running)
+
+    def stop(self, text=""):
+        self.run += 1
+        self.set_running(False)
+        self.say(text)
+
+    def start(self):
+        try:
+            cfg = self.settings()
+            problem = ops.validate(cfg)
+        except ValueError as e:
+            problem = str(e)
+        if problem:
+            return self.say(f"Please correct the settings first: {problem}")
+        name = self.target.currentText()
+        deck = name if self.target.currentIndex() > 0 else None
+        self.run += 1
+        run = self.run
+        self.set_running(True)
+        self.say("Reading your reviews…")
+
+        def show(used, done, total, left):
+            def update():
+                if run == self.run:
+                    self.bar.setRange(0, total)
+                    self.bar.setValue(done)
+                    self.say(f"Optimizing on {used}… about {left} s left")
+            aqt.mw.taskman.run_on_main(update)
+
+        def finished(result):
+            if run == self.run:
+                self.stop()
+                self.finish(deck, name, result)
+
+        def failed(err):
+            if run == self.run:
+                self.stop(str(err) or type(err).__name__)
+
+        QueryOp(parent=aqt.mw, op=lambda col: training.train(col, cfg, deck, lambda: run != self.run, show),
+                success=finished).failure(failed).run_in_background()
+
+    def finish(self, deck, name, result):
+        if result.same:
+            self.say(training.up_to_date(result))
+        elif not result.better and not askUser(training.use_anyway(result), parent=self.window(), defaultno=True):
+            self.say("Your current parameters were kept.")
+        elif not self.use(deck, result.params):
+            self.say(f"“{name}” isn't listed under Decks any more, so nothing was changed.")
+        else:
+            self.say(f"New parameters for “{name}” from {result.used} (log loss {result.before:.4f} → "
+                     f"{result.after:.4f}, lower is better). Press Save to use them. Cards that are already "
+                     "scheduled keep their dates.")
+
+
 class SettingsDialog(QDialog):
     def __init__(self, parent, cfg, deck_names):
         super().__init__(parent)
         self.cfg, self.deck_names = dict(cfg), sorted(deck_names)
         self.setWindowTitle("FSRS-7 Sync settings")
-        self.resize(660, 520)
+        self.resize(720, 540)
 
         self.enabled = _check("Schedule with FSRS-7", cfg["enabled"])
         self.retention = _percent(cfg["retention"])
@@ -75,25 +245,27 @@ class SettingsDialog(QDialog):
         self.steps = _check("Let FSRS-7 choose learning and relearning delays", cfg["fsrsLearningSteps"])
         self.min_secs = _number(cfg["minLearningSecs"], 1, 86399, " s")
 
-        self.coverage = QComboBox()
+        self.coverage = _Choice()
         self.coverage.addItems(["All decks", "Only the decks listed here"])
         self.coverage.setCurrentIndex(int(cfg["onlyListedDecks"]))
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Deck", "Desired retention", "Maximum interval", "Parameters"])
         self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setHighlightSections(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)  # both ends of "A::B::C" say something
+        self.table.setTabKeyNavigation(False)  # Tab goes from field to field
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(COL_DECK, QHeaderView.ResizeMode.Stretch)
-        self.rules = []
-        for rule in cfg["decks"]:
-            self.add_rule(rule)
-        buttons = QHBoxLayout()
+        buttons, self.row_buttons = QHBoxLayout(), []
         for text, fn in (("Add deck…", self.ask_deck), ("Remove", self.remove_rule),
                          ("Use shared parameters", self.drop_params)):
             button = QPushButton(text)
             button.setAutoDefault(False)
             button.clicked.connect(lambda _=False, fn=fn: fn())
             buttons.addWidget(button)
+            if fn != self.ask_deck:
+                self.row_buttons.append(button)
         buttons.addStretch()
 
         self.penalties = _check("Avoid very short same-day intervals and sudden jumps",
@@ -101,6 +273,7 @@ class SettingsDialog(QDialog):
         self.max_reviews = _number(cfg["optimizerMaxReviews"], 400, 100_000_000)
         self.epochs = _number(cfg["optimizerEpochs"], 1, 100)
         self.params = QPlainTextEdit(", ".join(f"{x:g}" for x in cfg["params"]))
+        self.optimize = OptimizePanel(self.value, self.use_params, lambda on: self.save.setEnabled(not on))
         defaults = QPushButton("Use the default parameters")
         defaults.setAutoDefault(False)
         defaults.clicked.connect(lambda: self.params.setPlainText(
@@ -114,8 +287,8 @@ class SettingsDialog(QDialog):
         lay.addLayout(row)
         lay.addWidget(self.table)
         lay.addLayout(buttons)
-        lay.addWidget(_note("Settings also apply to subdecks. Listed decks can get their own parameters "
-                            f"with “{names.ADAPT}”."))
+        lay.addWidget(_note("Settings also apply to subdecks. Empty a field to go back to the value of all decks. "
+                            "To give a deck its own parameters, choose it in the Optimizer tab."))
 
         tabs = QTabWidget()
         tabs.addTab(_tab(
@@ -126,52 +299,98 @@ class SettingsDialog(QDialog):
         ), "General")
         tabs.addTab(decks, "Decks")
         tabs.addTab(_tab(
-            self.penalties, ("Reviews to use at most:", self.max_reviews),
+            self.optimize, self.penalties, ("Reviews to use at most:", self.max_reviews),
             ("Passes over the data at most:", self.epochs),
-            _note(f"The 34 FSRS-7 parameters for all decks. “{names.ADAPT}” fills these in."),
+            _note("The 34 FSRS-7 parameters for all decks. Optimizing fills these in."),
             self.params, defaults,
         ), "Optimizer")
         self.comparison = ComparisonTab(self.value)
         tabs.addTab(self.comparison, "Compare with FSRS-6")
         # it calculates only when it is looked at
         tabs.currentChanged.connect(lambda i: tabs.widget(i) is self.comparison and self.comparison.refresh())
-        self.finished.connect(lambda _: self.comparison.stop())
+        self.finished.connect(lambda _: (self.comparison.stop(), self.optimize.stop()))
 
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
+        self.save = box.button(QDialogButtonBox.StandardButton.Save)
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         lay.addWidget(box)
+
+        self.rules = []
+        for rule in cfg["decks"]:
+            self.add_rule(rule)
+        self.table.setCurrentCell(-1, -1)
+        self.table.itemSelectionChanged.connect(self.rules_changed)
+        self.coverage.currentIndexChanged.connect(lambda _: self.rules_changed())
+        for field in (self.retention, self.max_interval):
+            field.valueChanged.connect(lambda _: self.follow_shared())
+        self.follow_shared()
+        self.rules_changed()
 
     # ---- deck table
     def add_rule(self, rule):
         row = self.table.rowCount()
         self.table.insertRow(row)
         self.table.setItem(row, COL_DECK, QTableWidgetItem(rule["deck"]))
+        self.table.item(row, COL_DECK).setToolTip(rule["deck"])
         self.table.setCellWidget(row, COL_RETENTION, _percent(rule.get("retention"), shared=True))
         self.table.setCellWidget(row, COL_MAX, _number(rule.get("maxInterval"), 1, 36500, " days", shared=True))
         self.table.setItem(row, COL_PARAMS, QTableWidgetItem("Own" if "params" in rule else SHARED))
-        self.table.resizeColumnsToContents()
         self.rules.append(dict(rule))
+
+    def follow_shared(self):
+        """Fields that say "Same as all" show the value of the General tab."""
+        for row in range(self.table.rowCount()):
+            self.table.cellWidget(row, COL_RETENTION).follow(self.retention.value())
+            self.table.cellWidget(row, COL_MAX).follow(self.max_interval.value())
+        self.table.resizeColumnsToContents()
+
+    def rules_changed(self):
+        row = self.table.currentRow()
+        self.row_buttons[0].setEnabled(row >= 0)
+        self.row_buttons[1].setEnabled(row >= 0 and "params" in self.rules[row])
+        self.optimize.offer(dict(self.cfg, decks=self.rules, onlyListedDecks=bool(self.coverage.currentIndex())))
 
     def ask_deck(self):
         free = [n for n in self.deck_names if n not in [r["deck"] for r in self.rules]]
         name, ok = QInputDialog.getItem(self, "Add deck", "Deck (subdecks are included):", free, 0, False)
         if ok and name:
             self.add_rule({"deck": name})
+            self.follow_shared()
+            self.table.setCurrentCell(self.table.rowCount() - 1, COL_DECK)
+            field = self.table.cellWidget(self.table.rowCount() - 1, COL_RETENTION)
+            field.setFocus()
+            field.selectAll()
+            self.rules_changed()
 
     def remove_rule(self):
         row = self.table.currentRow()
         if row >= 0:
-            self.table.removeRow(row)
             del self.rules[row]
+            self.table.removeRow(row)
+            self.rules_changed()
 
     def drop_params(self):
         row = self.table.currentRow()
         if row >= 0:
             self.rules[row].pop("params", None)
             self.table.item(row, COL_PARAMS).setText(SHARED)
+            self.rules_changed()
+
+    def use_params(self, deck, params):
+        """Put optimized parameters in the window. False if the deck isn't listed any more."""
+        if deck is None:
+            self.params.setPlainText(", ".join(f"{x:g}" for x in params))
+            return True
+        for row, rule in enumerate(self.rules):
+            if rule["deck"] == deck:
+                rule["params"] = params
+                self.table.item(row, COL_PARAMS).setText("Own")
+                self.rules_changed()
+                return True
+        return False
 
     # ---- result
     def value(self):
@@ -179,12 +398,11 @@ class SettingsDialog(QDialog):
         rules = []
         for row, rule in enumerate(self.rules):
             rule = {k: v for k, v in rule.items() if k not in ("retention", "maxInterval")}
-            retention = self.table.cellWidget(row, COL_RETENTION).value()
-            if retention >= 50:
-                rule["retention"] = round(retention / 100, 4)
-            days = self.table.cellWidget(row, COL_MAX).value()
-            if days:
-                rule["maxInterval"] = days
+            retention, days = self.table.cellWidget(row, COL_RETENTION), self.table.cellWidget(row, COL_MAX)
+            if not retention.is_shared():
+                rule["retention"] = round(retention.value() / 100, 4)
+            if not days.is_shared():
+                rule["maxInterval"] = days.value()
             rules.append(rule)
         text = self.params.toPlainText().strip().strip("[]").replace(",", " ")
         try:

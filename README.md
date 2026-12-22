@@ -33,7 +33,7 @@ It is also more accurate. Prediction error (log loss, lower is better) for about
    with `./build.sh`), open it to install, and restart Anki. Update it the same way;
    your settings stay.
 2. In **Tools › FSRS-7 Sync**, choose **Adapt FSRS-7 to my memory (optimize)…**. It
-   learns from your reviews, which takes seconds.
+   learns from your reviews, which takes seconds. (**Settings… › Optimizer** can do it too.)
 3. Sync all your devices, then choose **Move my cards to FSRS-7 dates (reschedule)…**.
 4. Sync again.
 

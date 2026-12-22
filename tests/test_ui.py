@@ -260,11 +260,12 @@ assert ops.card_state(col.get_card(card.id))[0] != (1.0, 1.0, 5.0) and "updated"
 assert col.db.scalar("select mod from cards where id = ?", card.id) == mod_before + 1
 
 # optimizing: parameters that don't predict better are only used if the user says so
-real_optimizer, current = addon.optimizer, ops.get_config(col)["params"]
+training = addon.training
+real_optimizer, current = training.optimizer, ops.get_config(col)["params"]
 addon.QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (a[3][0], True))
 for answer in (False, True):
     seen, questions = {}, []
-    addon.optimizer = types.SimpleNamespace(
+    training.optimizer = types.SimpleNamespace(
         Cancelled=real_optimizer.Cancelled, build_dataset=lambda h, max_reviews: [([3] * 500,)],
         optimize=lambda data, **k: seen.update(k) or ([0.5] * 34, 0.3, 0.31, False))
     addon.askUser = lambda text, **k: questions.append((text, k)) or answer
@@ -279,11 +280,11 @@ for answer in (False, True):
 told, addon.showInfo = [], lambda text, **k: told.append(text)
 addon.askUser = lambda text, **k: 1 / 0
 same = [round(x, 4) for x in ops.get_config(col)["params"]]
-addon.optimizer.optimize = lambda data, **k: (same, 0.3, 0.3, False)
+training.optimizer.optimize = lambda data, **k: (same, 0.3, 0.3, False)
 kept = col.get_config(ops.CONFIG_KEY)
 addon.on_optimize()
 assert "up to date" in told[-1] and col.get_config(ops.CONFIG_KEY) == kept, told
-addon.optimizer = real_optimizer
+training.optimizer = real_optimizer
 ops.save_settings(col, dict(ops.get_config(col), params=current))
 warned.clear()
 addon.on_optimize()  # this collection has a handful of reviews
@@ -318,8 +319,8 @@ d = addon.SettingsDialog(None, full, names)
 d.enabled.setChecked(False)
 d.retention.setValue(85.5)
 d.max_interval.setValue(1000)
-d.table.cellWidget(0, 1).setValue(d.table.cellWidget(0, 1).minimum())  # "Same as all"
-d.table.cellWidget(0, 2).setValue(0)
+d.table.cellWidget(0, 1).lineEdit().clear()  # "Same as all"
+d.table.cellWidget(0, 2).lineEdit().clear()
 d.table.selectRow(0)
 d.drop_params()
 d.table.selectRow(1)
@@ -340,6 +341,187 @@ assert len(problems) == 3 and d.result() == 0, "a mistake keeps the form open"
 d.params.setPlainText(json.dumps(own))
 d.accept()
 assert len(problems) == 3 and d.result() == 1 and d.value()["params"] == own
+
+# ------------------------------------------------------------------ using the fields with mouse and keyboard
+from PyQt6.QtTest import QTest  # noqa: E402
+Q = __import__("aqt.qt", fromlist=["qt"])
+Key = Q.Qt.Key
+
+
+def open_decks(cfg):
+    global d
+    d = addon.SettingsDialog(None, cfg, ["Default", "Exam", "Other"])
+    d.show()
+    d.findChild(settings_module.QTabWidget).setCurrentIndex(1)
+    d.activateWindow()
+    QTest.qWait(20)
+    return [(d.table.cellWidget(i, 1), d.table.cellWidget(i, 2)) for i in range(d.table.rowCount())]
+
+
+def click(field):
+    QTest.mouseClick(field.lineEdit(), Q.Qt.MouseButton.LeftButton, pos=Q.QPoint(20, 8))
+    QTest.qWait(10)
+
+
+def press(*keys):
+    for k in keys:
+        focus = d.focusWidget()
+        for one in ([k] if not isinstance(k, str) else k):
+            (QTest.keyClicks if isinstance(k, str) else QTest.keyClick)(focus, one)
+        QTest.qWait(5)
+
+
+def wheel(widget):
+    at = Q.QPoint(10, 5)
+    app.sendEvent(widget, Q.QWheelEvent(Q.QPointF(at), Q.QPointF(widget.mapToGlobal(at)), Q.QPoint(), Q.QPoint(0, -120), Q.Qt.MouseButton.NoButton,
+                                        Q.Qt.KeyboardModifier.NoModifier, Q.Qt.ScrollPhase.NoScrollPhase, False))
+
+
+two = dict(ops.DEFAULT_CONFIG, retention=0.9, decks=[{"deck": "Exam", "id": exam, "retention": 0.85}, {"deck": "Default"}])
+(r0, m0), (r1, m1) = open_decks(two)
+assert r1.text() == "Same as all (90.0 %)" and m1.text() == "Same as all (36,500 days)" and r0.text() == "85.0 %"
+assert [b.isEnabled() for b in d.row_buttons] == [False, False], "nothing is selected yet"
+click(r1)
+press("87")
+assert r1.text() == "87 %" and d.value()["decks"][1]["retention"] == 0.87, "one click, then typing replaces Same as all"
+assert d.table.currentRow() == 1 and [b.isEnabled() for b in d.row_buttons] == [True, False]
+press(Key.Key_Backspace, Key.Key_Backspace, Key.Key_Backspace, Key.Key_Backspace)
+assert r1.text() == "Same as all (90.0 %)" and "retention" not in d.value()["decks"][1], r1.text()
+click(r1)
+click(r1)  # a second click selects it again
+press("92.5")
+assert r1.value() == 92.5
+click(r0)
+press("9")
+assert d.value()["decks"][0]["retention"] == 0.85, "a number that isn't finished doesn't count"
+press(Key.Key_Tab)
+assert r0.text() == "85.0 %" and m0.hasFocus(), "Tab goes to the next field"
+press("30", Key.Key_Tab)
+assert m0.value() == 30 and r1.hasFocus()
+press("88", Key.Key_Return)
+assert d.isVisible() and r1.value() == 88, "Enter confirms the number, it doesn't close the window"
+press(Key.Key_Delete, Key.Key_Down)
+assert r1.value() == 89.5, "the arrows start from the value of all decks"
+r1.setValue(50)
+press(Key.Key_Down)
+assert r1.value() == 50 and not r1.is_shared(), "and don't fall back to it"
+r0.setFocus()
+r1.clearFocus()
+before = d.value()
+for widget in (r1, m1, d.coverage, d.retention, d.optimize.target):
+    wheel(widget)
+assert d.value() == before, "the mouse wheel changes nothing by accident"
+wheel(r0)
+assert r0.value() == 84.5, "but works in the field in use"
+r1.lineEdit().clear()
+d.retention.setValue(80)
+d.max_interval.setValue(365)
+assert r1.text() == "Same as all (80.0 %)" and m1.text() == "Same as all (365 days)" and r0.value() == 84.5
+settings_module.QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (a[3][0], True))
+d.table.setCurrentCell(0, 0)
+d.remove_rule()
+d.ask_deck()
+assert d.table.cellWidget(1, 1).hasFocus() and d.table.currentRow() == 1, "a new deck is ready for typing"
+press("91")
+assert d.value()["decks"][1]["retention"] == 0.91 and d.optimize.target.count() == 3
+Q.QLocale.setDefault(Q.QLocale("pl_PL"))
+(r0, m0), (r1, m1) = open_decks(two)
+for text in ("87.5", "86,5"):  # a dot and a comma both work
+    click(r1)
+    press(text, Key.Key_Return)
+    assert r1.value() == float(text.replace(",", ".")), (text, r1.text())
+assert r0.text() == "85,0 %"
+Q.QLocale.setDefault(Q.QLocale("en_US"))
+
+# ------------------------------------------------------------------ optimizing in the settings form
+jobs, asked_there = [], []
+
+
+class Job(SyncQuery):
+    def run_in_background(self, **k):
+        jobs.append(super().run_in_background)
+
+
+settings_module.QueryOp = Job
+trained = types.SimpleNamespace(params=[round(x + 0.02, 4) for x in ops.DEFAULT_CONFIG["params"]], before=0.4, after=0.35, better=True,
+                                same=False, used="500 reviews of 90 cards")
+real_train, seen_there = training.train, []
+
+
+def fake_train(c, cfg, deck, cancelled, show):
+    seen_there.append((cfg, deck))
+    if cancelled():
+        raise real_optimizer.Cancelled()
+    show("500 reviews of 90 cards", 3, 12, 7)
+    shown.append((panel.status.text(), panel.bar.value(), panel.bar.maximum(), panel.button.text(), d.save.isEnabled()))
+    return trained
+
+
+training.train, shown = fake_train, []
+open_decks(two)
+panel, kept = d.optimize, col.get_config(ops.CONFIG_KEY)
+d.retention.setValue(83)
+panel.button.click()
+assert panel.running and not d.save.isEnabled() and panel.button.text() == "Stop"
+jobs.pop()()
+assert shown == [("Optimizing on 500 reviews of 90 cards… about 7 s left", 3, 12, "Stop", False)], shown
+assert seen_there[-1] == (dict(two, retention=0.83), None), "it uses the settings in the window"
+assert d.value()["params"] == trained.params and d.save.isEnabled() and not panel.running and "Press Save" in panel.status.text()
+assert col.get_config(ops.CONFIG_KEY) == kept, "nothing is saved before Save"
+panel.target.setCurrentIndex(1)
+panel.button.click()
+jobs.pop()()
+assert seen_there[-1][1] == "Exam" and d.value()["decks"][0]["params"] == trained.params and "params" not in d.value()["decks"][1]
+assert d.table.item(0, 3).text() == "Own" and panel.target.currentText() == "Exam" and panel.target.itemText(0) == "All decks without their own parameters"
+d.table.setCurrentCell(0, 0)
+assert d.row_buttons[1].isEnabled()
+d.drop_params()
+assert not d.row_buttons[1].isEnabled() and panel.target.itemText(0) == "All decks"
+# stopped, or the deck taken out meanwhile: nothing changes
+now = d.value()
+panel.button.click()
+panel.button.click()
+try:
+    jobs.pop()()
+except real_optimizer.Cancelled:
+    pass
+assert d.value() == now and "Stopped" in panel.status.text() and d.save.isEnabled()
+panel.button.click()
+d.remove_rule()
+now = d.value()
+jobs.pop()()
+assert d.value() == now and "isn't listed" in panel.status.text(), panel.status.text()
+# not better: asks; the same again: says so; too few reviews or a mistake: says so
+trained.better = False
+for answer in (False, True):
+    settings_module.askUser = lambda text, **k: asked_there.append(k) or answer
+    panel.target.setCurrentIndex(0)
+    d.params.setPlainText(json.dumps(own))
+    panel.button.click()
+    jobs.pop()()
+    assert d.value()["params"] == (trained.params if answer else own) and asked_there[-1] == {"parent": d, "defaultno": True}
+settings_module.askUser = lambda *a, **k: 1 / 0
+trained.same = True
+panel.button.click()
+jobs.pop()()
+assert "up to date" in panel.status.text()
+training.train = real_train
+panel.button.click()
+jobs.pop()()
+assert "at least 400 are needed" in panel.status.text() and d.save.isEnabled()
+d.params.setPlainText("1, 2")
+panel.button.click()
+assert "Please correct the settings first" in panel.status.text() and not jobs and not panel.running
+d.params.setPlainText(json.dumps(own))
+training.train = fake_train
+panel.button.click()
+d.reject()
+try:
+    jobs.pop()()
+except real_optimizer.Cancelled:
+    pass
+assert not panel.running and panel.status.text() == "" and col.get_config(ops.CONFIG_KEY) == kept, "closing the window stops it"
+training.train, settings_module.QueryOp = real_train, SyncQuery
 
 # ------------------------------------------------------------------ comparing FSRS-6 and FSRS-7
 charts, comparison = sys.modules["fsrs7_sync.charts"], sys.modules["fsrs7_sync.comparison"]

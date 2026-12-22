@@ -234,8 +234,39 @@ def undo():
         check(not mw.col.db.scalar("select count() from revlog where cid = ?", cid) and before == after and not tips
               and mw.col.undo_status().redo == "Answer Card",
               f"undoing an answer repairs nothing and keeps undo/redo: {tips} {mw.col.undo_status().redo}")
-        compare()
+        optimize_in_settings()
     study("undo me", 3, answered)
+
+
+def optimize_in_settings():
+    """Settings › Optimizer in the real app: in the background, into the window, stopped by closing it."""
+    before = mw.col.mod, addon.get_config()
+
+    def window(**change):
+        d = addon.SettingsDialog(mw, dict(addon.get_config(), params=ops.DEFAULT_CONFIG["params"], **change),
+                                 [x.name for x in mw.col.decks.all_names_and_ids()])
+        d.show()
+        d.optimize.button.click()
+        return d, d.optimize
+
+    d, panel = window()
+
+    def done():
+        check(not panel.running and "Press Save" in panel.status.text() and d.value()["params"] != ops.DEFAULT_CONFIG["params"]
+              and d.save.isEnabled(), f"optimized in the settings window: {panel.status.text()}")
+        d.reject()
+        d2, panel2 = window(retention=0.8)
+        d2.reject()
+        d2.deleteLater()
+
+        def closed():
+            check(not panel2.running and (mw.col.mod, addon.get_config()) == before, "closing it stops that, nothing is saved")
+            compare()
+        step(closed, 1500)
+
+    def wait(n=0):
+        step(done if not panel.running or n > 100 else lambda: wait(n + 1), 200)
+    wait()
 
 
 def compare():

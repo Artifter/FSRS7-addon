@@ -19,7 +19,7 @@ from aqt.qt import (
 )
 
 from . import collection_ops as ops
-from . import helper_compat, log_snapshot, names, optimizer, settings_record
+from . import helper_compat, log_snapshot, names, optimizer, settings_record, training
 from .settings_dialog import SettingsDialog
 
 ADDON_MODULE = __name__
@@ -102,70 +102,35 @@ def on_optimize():
     if blocked_by_newer_version():
         return
     cfg = get_config()
-    shared = ("All decks without their own parameters" if any("params" in r for r in cfg["decks"])
-              else "The decks listed in Settings" if cfg["onlyListedDecks"] else "All decks")
-    targets = [shared] + [r["deck"] for r in cfg["decks"]]
+    targets = training.targets(cfg)
     target, ok = QInputDialog.getItem(
         mw, names.ADAPT, "FSRS-7 learns from your past reviews how fast you forget.\n\nUse the reviews of:",
         targets, 0, False)
     if not ok:
         return
-    is_global = target == targets[0]
-    rule = None if is_global else next(r for r in cfg["decks"] if r["deck"] == target)
-    start = (rule or {}).get("params") or cfg["params"]
+    deck = None if target == targets[0] else target
 
-    def op(col):
-        hists = ops.training_histories(col, cfg, None if is_global else target)
-        data = optimizer.build_dataset(hists, max_reviews=int(cfg["optimizerMaxReviews"]))
-        n_items = sum(len(c[0]) - 1 for c in data)
-        used = f"{n_items:,} reviews of {len(data):,} cards"
-        if n_items < 400:
-            raise ValueError(f"Only {n_items} usable reviews; at least 400 are needed. Reviews of deleted and "
-                             "suspended cards don't count.")
-        t0 = shown = time.time()
-
-        def progress(done, total):
-            nonlocal shown
-            if mw.progress.want_cancel():
-                return False
-            now = time.time()
-            if now - shown < 0.25:
-                return True
-            shown = now
-            eta = (now - t0) / max(done, 1) * (total - done)
-            mw.taskman.run_on_main(lambda: mw.progress.update(
-                label=f"Optimizing FSRS-7 on {used}… about {int(eta)} s left",
-                value=done, max=total))
-            return True
-
-        w, before, after, better = optimizer.optimize(
-            data, start=start, epochs=int(cfg["optimizerEpochs"]), progress=progress,
-            penalties=cfg["optimizerSchedulingPenalties"])
-        return w, before, after, better, used
+    def show(used, done, total, left):
+        mw.taskman.run_on_main(lambda: mw.progress.update(
+            label=f"Optimizing FSRS-7 on {used}… about {left} s left", value=done, max=total))
 
     def done(res):
-        w, before, after, better, used = res
-        if all(abs(a - b) < 1e-4 for a, b in zip(w, start)):
-            showInfo(f"Your FSRS-7 parameters are up to date. Optimizing on {used} gave the same ones again.")
+        if res.same:
+            showInfo(training.up_to_date(res))
             return
-        if not better and not askUser(
-                f"Optimized on {used}, but the new parameters don't predict them better than your "
-                f"current ones (log loss {after:.4f}, now {before:.4f}; lower is better).\n\n"
-                "Use the new ones anyway? Keeping the current ones is fine, unless you last optimized with a "
-                "version from before 22 December 2026: those also learned from deleted cards.",
-                defaultno=True):
+        if not res.better and not askUser(training.use_anyway(res), defaultno=True):
             return
         cfg2 = get_config()
-        if is_global:
-            cfg2["params"] = w
+        if deck is None:
+            cfg2["params"] = res.params
         else:
             for r in cfg2["decks"]:
-                if r["deck"] == target:
-                    r["params"] = w
+                if r["deck"] == deck:
+                    r["params"] = res.params
         ops.save_settings(mw.col, cfg2)
         remember_settings()
-        showInfo(f"New FSRS-7 parameters saved for {target} (log loss {before:.4f} → {after:.4f}, "
-                 f"{used}).\n\nYour next answers use them. Cards that are already scheduled keep their "
+        showInfo(f"New FSRS-7 parameters saved for {target} (log loss {res.before:.4f} → {res.after:.4f}, "
+                 f"{res.used}).\n\nYour next answers use them. Cards that are already scheduled keep their "
                  f"dates. To move them too, use “{names.MOVE}”.")
         run_upkeep(thorough=True)  # the cards' states follow the parameters
 
@@ -175,8 +140,8 @@ def on_optimize():
         else:
             showWarning(str(err))
 
-    QueryOp(parent=mw, op=op, success=done).failure(failed).with_progress(
-        "Optimizing FSRS-7…").run_in_background()
+    QueryOp(parent=mw, op=lambda col: training.train(col, cfg, deck, mw.progress.want_cancel, show),
+            success=done).failure(failed).with_progress("Optimizing FSRS-7…").run_in_background()
 
 
 # ---------------------------------------------------------------- rebuild

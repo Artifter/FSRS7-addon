@@ -38,7 +38,8 @@ Saved in the collection, so they sync. **Schedule with FSRS-7** off does the sam
   "Same as all" follow the General tab. Rules remember the deck's id and follow
   renames; a deck renamed on a phone is updated when a computer with the add-on
   syncs, which then syncs once more to tell the phone.
-- **Own parameters:** list the deck, then pick it in *Adapt FSRS-7 to my memory*.
+- **Own parameters:** list the deck, then pick it in *Adapt FSRS-7 to my memory* or in
+  the Optimizer tab.
 - **"Ignore cards reviewed before"** in Deck Options is respected, for training and
   for card states.
 - **Shortest learning delay** (60 s) only matters while FSRS-7 chooses the learning
@@ -109,6 +110,10 @@ A pure Python port of fsrs-rs's FSRS-7 training with its settings of 13 December
 100,000 reviews take about 2 seconds. If the new parameters don't predict your
 reviews better than the current ones, it asks before using them.
 
+The menu saves the result at once. **Settings… › Optimizer** works with the settings as
+they are in the window and puts the result there, so it can be compared with FSRS-6
+before **Save**; closing the window stops it. Both use `training.py`.
+
 It trains on the cards that will use the parameters: not on decks with their own or
 decks FSRS-7 isn't used for, not on suspended cards (as in Anki), and not on the
 reviews of deleted cards, which Anki keeps in its log.
@@ -131,7 +136,7 @@ random 20,000.
 
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.1.0`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.2.0`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;
