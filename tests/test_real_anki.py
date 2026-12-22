@@ -51,7 +51,7 @@ run = subprocess.run([sys.executable, "-c", "import aqt; aqt.run()", "-b", str(b
 # (the last step breaks the script on purpose)
 tracebacks = [run.stderr[max(0, at - 200):at + 1500] for at in [run.stderr.find("Traceback (most recent")] if at >= 0]
 js_errors = tracebacks + [line for line in run.stdout.splitlines()
-             if line.startswith("JS error") and "null (reading '" not in line]
+             if line.startswith("JS error") and "damaged parameters" not in line]
 result_file = base / "result.json"
 if not result_file.exists():
     print(run.stdout[-3000:], run.stderr[-3000:])

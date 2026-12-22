@@ -33,7 +33,7 @@ CD_KEYS = ("s7", "f7", "d7", "t7")
 SCHEMA_VERSION = 8
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
-SCRIPT_VERSION = 2
+SCRIPT_VERSION = 3
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_SUSPENDED = -1
@@ -73,6 +73,20 @@ def _read(name):
 def get_config(col):
     cfg = dict(DEFAULT_CONFIG)
     cfg.update(col.get_config(CONFIG_KEY, {}) or {})
+    return cfg if validate(cfg) is None else without_damage(cfg)
+
+
+def without_damage(cfg):
+    """The settings with the standard value for everything that isn't usable. The add-on
+    never saves such values; only a damaged collection or another tool leaves them."""
+    cfg = dict(cfg)
+    for key, value in DEFAULT_CONFIG.items():
+        if key != "decks" and validate(dict(DEFAULT_CONFIG, **{key: cfg.get(key)})):
+            cfg[key] = value
+    decks, cfg["decks"] = cfg.get("decks"), []
+    for rule in decks if isinstance(decks, list) else []:
+        if validate(dict(cfg, decks=cfg["decks"] + [rule])) is None:
+            cfg["decks"] = cfg["decks"] + [rule]
     return cfg
 
 

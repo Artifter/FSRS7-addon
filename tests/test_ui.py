@@ -264,17 +264,18 @@ assert col.db.scalar("select mod from cards where id = ?", card.id) == mod_befor
 training = addon.training
 real_optimizer, current = training.optimizer, ops.get_config(col)["params"]
 addon.QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (a[3][0], True))
+other = [round(x, 4) for x in real_optimizer.clip([x * 1.1 for x in current])]
 for answer in (False, True):
     seen, questions = {}, []
     training.optimizer = types.SimpleNamespace(
         Cancelled=real_optimizer.Cancelled, build_dataset=lambda h, max_reviews: [([3] * 500,)],
-        optimize=lambda data, **k: seen.update(k) or ([0.5] * 34, 0.3, 0.31, False))
+        optimize=lambda data, **k: seen.update(k) or (other, 0.3, 0.31, False))
     addon.askUser = lambda text, **k: questions.append((text, k)) or answer
     addon.on_optimize()
     assert "don't predict them better" in questions[0][0] and questions[0][1].get("defaultno") and seen["penalties"] is True
-    assert ops.get_config(col)["params"] == ([0.5] * 34 if answer else current)
+    assert ops.get_config(col)["params"] == (other if answer else current)
     if answer:  # the states follow at once
-        w, h = [0.5] * 34, ops.read_histories(col)[card.id]
+        w, h = other, ops.read_histories(col)[card.id]
         want = sys.modules["fsrs7_sync.history"].replay(sys.modules["fsrs7_sync.fsrs7"], w, h)
         assert abs(ops.card_state(col.get_card(card.id))[0][0] / want[0] - 1) < 0.01
 # the same parameters again: says so, asks and changes nothing
@@ -975,6 +976,38 @@ addon.reset_upkeep()
 addon.run_upkeep(thorough=True)
 assert not os.path.exists(os.path.join(FOLDER, "deleted"))
 mw.addonManager.addonsFolder = real_folder
+
+# settings the add-on would never save (a damaged collection, another tool): this computer's
+# copy, else the standard value for what isn't usable; never an error, never in the script
+trained = [round(x * 1.01, 4) for x in ops.DEFAULT_CONFIG["params"][:4]] + ops.DEFAULT_CONFIG["params"][4:]
+did = col.decks.id("Damage")
+addon.apply_settings(dict(ops.DEFAULT_CONFIG, retention=0.83, params=trained, decks=[{"deck": "Damage", "id": did, "retention": 0.8}]))
+good, record = col.get_config(ops.CONFIG_KEY), addon._record_path()
+for change in (dict(params=trained[:10]), dict(params=None), dict(params=[None] * 34), dict(retention="x"), dict(maxInterval=0), dict(enabled=None),
+               dict(decks=None), dict(decks=[{"deck": "Damage", "id": did, "retention": 7}, {"deck": "Default", "id": 1, "retention": 0.8}, 5])):
+    for copy in (True, False):
+        col.set_config(ops.CONFIG_KEY, dict(good, **change))
+        addon.follow_deck_names()  # runs on its own when a deck changes
+        addon.run_upkeep(thorough=True)
+        if copy:
+            col.set_config(ops.CONFIG_KEY, dict(good, **change))
+            addon.settings_record.save(record, good)
+        elif os.path.exists(record):
+            os.remove(record)
+        warned.clear()
+        col.set_config(ops.CONFIG_KEY, dict(good, **change))
+        addon.on_profile_open()
+        addon.run_upkeep(thorough=True)
+        now = col.get_config(ops.CONFIG_KEY)
+        assert ops.validate(now) is None and ops.build_block(now) in col.get_config(ops.SCRIPT_KEY), (change, now)
+        assert len(warned) == 1 and "damaged" in warned[0], (change, warned)
+        for key in ("params", "retention", "maxInterval", "enabled"):
+            assert now[key] == (good[key] if copy or key not in change else ops.DEFAULT_CONFIG[key]), (change, copy, key)
+        wanted = good["decks"] if copy or "decks" not in change else [{"deck": "Default", "id": 1, "retention": 0.8}] if change["decks"] else []
+        assert now["decks"] == wanted, (change, copy, now["decks"])
+        warned.clear()
+        addon.on_profile_open()
+        assert not warned, "said once"
 
 # any change to the script needs a new version number (here: update the number, then the hash)
 script = open(os.path.join(ADDON, "fsrs7_core.js")).read() + open(os.path.join(ADDON, "fsrs7_glue.js")).read()

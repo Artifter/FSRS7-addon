@@ -40,6 +40,10 @@ function fsrs7Schedule() {
   if (C.onlyListedDecks && !rule) return;
   var dr = rule && rule.retention ? rule.retention : C.retention;
   if (rule && rule.params && rule.params.length === 34) w = rule.params;
+  for (var p = 0; p < 34; p++) {
+    // with a damaged value every interval would be wrong or NaN, without an error
+    if (typeof (w || [])[p] !== "number" || !isFinite(w[p])) throw new Error("damaged parameters");
+  }
   // ctx.seed is a uint64: a BigInt in Anki's reviewer (protobuf-es), maybe a
   // number or string elsewhere. Mixing a BigInt with numbers throws, so take
   // its last digits as a plain number.
@@ -179,7 +183,7 @@ function fsrs7Schedule() {
 
   var stepsByFsrs = C.fsrsLearningSteps !== false;
   var inSteps = curKind === "new" || curKind === "learning" || curKind === "relearning";
-  var names = ["again", "hard", "good", "easy"], days = {};
+  var names = ["again", "hard", "good", "easy"], days = {}, below = 0;
   for (var i = 0; i < 4; i++) {
     var nm = names[i], rating = i + 1;
     var next = FSRS7.step(w, prev, elapsed, rating);
@@ -191,6 +195,10 @@ function fsrs7Schedule() {
     var n = h.obj[h.key], k = kind(n);
     var mem = ankiMemory(n);
     var ivl = FSRS7.interval(w, next, dr);
+    // Difficulty also shapes the forgetting curve, so with some parameters FSRS-7
+    // gives a better answer a shorter interval. Where it decides every answer,
+    // none may bring the card back sooner than the answer below it.
+    if (stepsByFsrs && inSteps) ivl = below = Math.max(ivl, below);
 
     // With FSRS-7 learning steps, FSRS-7 decides every answer on a new,
     // learning or relearning card, and Again on a review card: a delay under a
@@ -215,7 +223,7 @@ function fsrs7Schedule() {
       days[nm] = { st: n.review, ivl: Math.min(Math.max(fuzz(ivl), 1), maxIvl) };
     }
   }
-  // Keep hard <= good < easy like Anki does.
+  // The same for whole days: hard < good < easy, like Anki, up to the maximum.
   if (days.hard && days.good && days.good.ivl <= days.hard.ivl) days.good.ivl = Math.min(days.hard.ivl + 1, maxIvl);
   if (days.good && days.easy && days.easy.ivl <= days.good.ivl) days.easy.ivl = Math.min(days.good.ivl + 1, maxIvl);
   for (var key in days) days[key].st.scheduledDays = days[key].ivl;

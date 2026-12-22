@@ -668,9 +668,30 @@ def remember_settings():
             print("FSRS-7 Sync: couldn't save", _record_path(), e)
 
 
+def repair_settings():
+    """Settings the add-on would never save (a damaged collection): take this computer's
+    copy, else the standard value for what isn't usable."""
+    col = mw.col
+    saved = col.get_config(ops.CONFIG_KEY, None) or {}
+    if "retention" not in saved or saved.get("schemaVersion", 1) < ops.SCHEMA_VERSION:
+        return  # none yet, or from an older version: brought up to date first
+    damage = ops.validate(dict(ops.DEFAULT_CONFIG, **saved))
+    if damage is None:
+        return
+    mine = settings_record.load(_record_path())
+    if mine and not ops.from_newer_version(mine) and ops.validate(dict(ops.DEFAULT_CONFIG, **mine)) is None:
+        ops.restore_settings(col, mine)
+        now = "This computer's copy of them is in place again."
+    else:
+        ops.restore_settings(col, get_config())
+        now = f"What was damaged has its standard value again. Please look at “{names.SETTINGS}”."
+    showWarning(f"The saved FSRS-7 settings were damaged: {damage}\n\n{now}")
+
+
 def check_settings():
     """Put things right if a sync replaced the settings with older ones.
     Returns what to tell the user, or None."""
+    repair_settings()
     col = mw.col
     mine, theirs = settings_record.load(_record_path()), col.get_config(ops.CONFIG_KEY, None)
     if mine is None or ops.from_newer_version(mine):
@@ -724,6 +745,7 @@ def settle_settings():
         return
     text, before = check_settings(), col.db.scalar("select mod from col")
     ops.migrate(col)
+    repair_settings()
     saved = col.get_config(ops.CONFIG_KEY, None)
     if saved and "retention" in saved and ops.validate(get_config()) is None:  # else deleted on Remove
         ops.save_settings(col, get_config(), by_user=False)

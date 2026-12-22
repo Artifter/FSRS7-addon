@@ -153,3 +153,77 @@ console.log('Anki memory state untouched in every case: OK');
     }
   console.log('fractional maxInterval / minLearningSecs -> whole days and seconds: OK');
 }
+// The model equals the original Rust code: default, trained and extreme parameters.
+const rust = JSON.parse(fs.readFileSync(require('path').join(__dirname, 'fsrs_rs_values.json'), 'utf8')).cases;
+{
+  const F = new Function(core + ';return FSRS7')();
+  let n = 0;
+  for (const c of rust) {
+    let st = null;
+    c.answers.forEach(([days, r], i) => {
+      st = F.step(c.params, st, days, r);
+      [st.s, st.f, st.d, F.interval(c.params, st, c.retention)].forEach((x, j) => {
+        const want = c.expected[4*i + j];
+        if (Math.abs(x - want) > 0.004*Math.abs(want) + 1e-5) throw new Error(`fsrs-rs says ${want}, not ${x}: ${JSON.stringify(c)} answer ${i} value ${j}`);  // Rust counts with 32 bits
+        n++;
+      });
+    });
+  }
+  console.log(`same as fsrs-rs: ${n} values: OK`);
+}
+// Random cards of every kind with those parameters: always whole, allowed intervals, states
+// that are numbers, at most 100 bytes, and no answer sooner than the one below it.
+{
+  let a = 7;
+  const R = () => {a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296;};
+  const pick = list => list[Math.floor(R()*list.length)], now = Math.floor(Date.now()/1000), names = ['again', 'hard', 'good', 'easy'];
+  const said = [], real = console.error; console.error = (...x) => said.push(x.join(' '));
+  let ordered = 0;
+  for (let i = 0; i < 20000; i++) {
+    const ms = R() < 0.7 ? {memoryState: {stability: Math.exp(R()*17 - 7), difficulty: 1 + R()*9}} : {}, d = Math.max(1, Math.round(Math.exp(R()*8)));
+    const review = (days, past) => ({review: {scheduledDays: days, elapsedDays: past, easeFactor: 2.5, lapses: 1, leeched: false, ...ms}});
+    const steps = secs => ({remainingSteps: 1, scheduledSecs: 600, elapsedSecs: secs, ...ms}), learning = secs => ({learning: steps(secs)});
+    const relearning = secs => ({relearning: {review: review(d, d).review, learning: steps(secs)}});
+    const secs = pick([0, 5, 600, 80000, 86400*3, 2**32 - 300]), kind = pick(['new', 'learning', 'review', 'relearning']);
+    const cur = {new: {new: {position: 1}}, learning: learning(secs), review: review(d, pick([0, 1, d, d*3])), relearning: relearning(secs)}[kind];
+    const next = kind === 'review' ? [pick([review(1, 0), relearning(0)]), review(d, 0), review(d + 1, 0), review(d + 2, 0)]
+      : kind === 'relearning' ? [relearning(0), relearning(0), pick([relearning(0), review(d, 0)]), review(d + 1, 0)] : [learning(0), learning(0), pick([learning(0), review(1, 0)]), review(4, 0)];
+    const num = (from, to) => +Math.exp(from + R()*(to - from)).toPrecision(5);
+    const cd = R() < 0.3 ? {} : {s7: num(-8, 10), f7: num(-8, 10), d7: +(1 + R()*9).toPrecision(5), t7: Math.round(now - pick([0, 60, 3000, 80000, 86400*d, -500]))};
+    if (R() < 0.2) cd.v = 'x'.repeat(Math.floor(R()*70));
+    const extra = {params: pick(rust).params, retention: 0.5 + Math.round(R()*49)/100, fuzz: R() < 0.7, maxInterval: pick([1, 7, 365, 36500]), minLearningSecs: pick([1, 60, 600]), fsrsLearningSteps: R() < 0.7};
+    const r = run(cur, JSON.parse(JSON.stringify(next)), cd, extra), days = {}, all = JSON.stringify([kind, cd, extra, r.states]);
+    for (const k of names) {
+      const n = r.states[k].normal, L = n.learning || (n.relearning && n.relearning.learning), rv = n.review;
+      const x = rv ? rv.scheduledDays : L.scheduledSecs;
+      if (!Number.isInteger(x) || x < 1 || x > (rv ? extra.maxInterval : 86400)) throw new Error(k + ': interval ' + x + ' ' + all);
+      if (JSON.stringify(r.states[k]).includes('null') || JSON.stringify(r.customData[k]).includes('null') || JSON.stringify(r.customData[k]).length > 100) throw new Error(k + ': ' + JSON.stringify(r.customData[k]) + all);
+      days[k] = rv ? x : x/86400;
+    }
+    if (days.hard > days.good || days.good > days.easy) throw new Error('order: ' + JSON.stringify(days) + all);
+    if (extra.fsrsLearningSteps && kind !== 'review') {
+      if (days.again > days.hard) throw new Error('order: ' + JSON.stringify(days) + all);
+      ordered++;
+    }
+  }
+  console.error = real;
+  if (said.length || ordered < 5000) throw new Error(`${ordered} ${said[0]}`);
+  // parameters trained on simulated answers for which FSRS-7 itself says Hard 28, Good 14, Easy 7 minutes
+  const mixed = [0.0703, 2.2838, 4.0013, 11.0171, 6.3813, 0.4759, 3.8787, 1.8079, 0.2839, 1.2277, 0.5964, 0.4173, 0.9313, 0.3636, 1.02, 1.3435, 1.0275, 3.9793, 0.0656, 0.0251, 1.7121, 0.3923, 1.3937, 0.2176, 0.0642, 0.2043, 0.6313, 0.2216, 0.6352, 0.1584, 0.6935, 0.0821, 0.3254, 0.3352];
+  const r = run({relearning: {...relrn.relearning, learning: {...relrn.relearning.learning, elapsedSecs: 605}}}, [relrn, relrn, rv(1), rv(4)].map(x => JSON.parse(JSON.stringify(x))),
+                {s7: 0.008198, f7: 0.0001, d7: 7.9577, t7: now - 605}, {params: mixed, retention: 0.9, fsrsLearningSteps: true});
+  const secs = names.slice(1).map(k => r.states[k].normal.relearning.learning.scheduledSecs);
+  if (!(secs[0] > 1000 && secs[0] === secs[1] && secs[1] === secs[2])) throw new Error('mixed up: ' + secs);
+  console.log(`20000 random cards, ${ordered} ordered on every button: OK`);
+}
+// Damaged parameters: Anki's own intervals and a message, not NaN or wrong intervals.
+{
+  const said = [], real = console.error; console.error = (...x) => said.push(x.join(' '));
+  for (const params of [P.slice(0, 10), undefined, null, [], P.map((x, i) => i === 24 ? null : x), P.map((x, i) => i === 3 ? NaN : x), P.map(String)]) {
+    const r = run(rv(10), [relrn, rv(9), rv(12), rv(20)].map(x => JSON.parse(JSON.stringify(x))), {}, {params});
+    if (r.states.good.normal.review.scheduledDays !== 12 || JSON.stringify(r.customData.good) !== '{}') throw new Error('damaged parameters used: ' + params);
+  }
+  console.error = real;
+  if (said.length !== 7 || !said[0].includes('damaged parameters')) throw new Error(said.join());
+  console.log("damaged parameters -> Anki's own intervals: OK");
+}

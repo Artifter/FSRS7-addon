@@ -28,7 +28,8 @@ and one for the slow stability. The weights depend on the card's state, so new c
 follow the steep curve and mature ones the flat curve. Every answer updates both
 stabilities and the difficulty. See the
 [FSRS wiki](https://github.com/open-spaced-repetition/awesome-fsrs/wiki/The-Algorithm)
-for the formulas. `fsrs7.py` and `fsrs7_core.js` are ports of fsrs-rs's `model_v7.rs`.
+for the formulas. `fsrs7.py` and `fsrs7_core.js` are ports of fsrs-rs's `model_v7.rs`; the
+tests compare both with values from it.
 
 ## Settings
 Saved in the collection, so they sync. **Schedule with FSRS-7** off does the same as
@@ -50,6 +51,9 @@ Intervals under a day keep a card in learning; from one day on it is a review ca
 in whole days. Both a 23-hour delay and a 1-day interval come due when Anki's next
 day starts, so due times don't jump at the switch. Again counts as a lapse only on
 review cards. Anki's built-in FSRS switches at half a day.
+
+With some parameters the FSRS-7 formulas give a better answer a shorter interval. As
+Anki does for days, the script never lets a better answer bring the card back sooner.
 
 ## Keeping states in step
 States are derived from the review log and the parameters. The add-on compares them
@@ -102,6 +106,10 @@ synced can therefore bring older settings back, or FSRS-7 itself after it was sw
 Only a computer with the add-on can do this. If FSRS-7 comes back after you deleted the
 add-on, remove its block from the custom scheduling field as described above.
 
+Settings that can't be right (a damaged collection) are replaced by the computer's own
+copy, or by standard values without one, and the add-on says so. The script checks its
+parameters too and leaves the card to Anki if they are damaged.
+
 ## Several computers
 The synced script carries a version number. A computer with an older add-on doesn't
 replace a newer script: it asks you to update, and until then only switching
@@ -146,7 +154,7 @@ random 20,000.
 
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.3.2`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.3.3`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;

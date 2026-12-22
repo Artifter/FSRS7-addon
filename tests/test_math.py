@@ -9,6 +9,11 @@ st=None
 for (t,r),g in zip([(0,3),(0.007,3),(1.3,3),(4.2,1),(0.01,3),(2.5,2),(9,4),(40,3)],gold):
     st=fsrs7.step(W,st,t,r); got=(*st,fsrs7.interval(W,st,0.9))
     assert all(abs(a-b)/b<1e-4 for a,b in zip(got,g)),(got,g)
+for c in json.load(open(os.path.join(HERE,"fsrs_rs_values.json")))["cases"]:  # default, trained and extreme parameters
+    st=None
+    for i,(t,r) in enumerate(c["answers"]):
+        st=fsrs7.step(c["params"],st,t,r); got=(*st,fsrs7.interval(c["params"],st,c["retention"]))
+        assert all(abs(a-b)<=0.004*abs(b)+1e-5 for a,b in zip(got,c["expected"][4*i:])),(got,c,i)  # Rust counts with 32 bits
 print("float path matches fsrs-rs")
 
 # synthetic users drawn from perturbed "true" params

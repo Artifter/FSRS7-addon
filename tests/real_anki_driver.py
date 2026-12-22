@@ -349,7 +349,7 @@ def broken():
 
     def verify(cid):
         status = addon._answers["status"]
-        check("script error" in status and "TypeError" in status and any("didn't schedule" in t for t in tips),
+        check("script error" in status and "damaged parameters" in status and any("didn't schedule" in t for t in tips),
               f"a failing script is reported: {status} {tips}")
         check(mw.col.get_card(cid).type in (1, 2), "and Anki scheduled the card itself")
         mw.col.set_config("cardStateCustomizer", script)
