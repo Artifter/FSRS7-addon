@@ -28,10 +28,13 @@ It is also more accurate. Prediction error (log loss, lower is better) for about
 | Reviews after a day or more | 0.346 | **0.340** |
 
 ## Setup
-1. Download `fsrs7_sync.ankiaddon` from the
-   [latest release](https://github.com/Artifter/FSRS7-addon/releases/latest) (or build it
-   with `./build.sh`), open it to install, and restart Anki. Update it the same way;
-   your settings stay.
+1. In Anki, choose **Tools › Add-ons › Get Add-ons…**, paste the code **908962359** and
+   restart Anki. ([Page on AnkiWeb](https://ankiweb.net/shared/info/908962359). There is also a
+   file in the [latest release](https://github.com/Artifter/FSRS7-addon/releases/latest),
+   or build it with `./build.sh`.)
+   **Did you install that file before?** Delete that copy in **Tools › Add-ons**, or you'll see
+   the menu twice. When it asks whether to remove FSRS-7 from your collection, choose
+   **Cancel**: your cards and settings stay.
 2. In **Tools › FSRS-7 Sync**, choose **Adapt FSRS-7 to my memory (optimize)…**. It
    learns from your reviews, which takes seconds. (**Settings… › Optimizer** can do it too.)
 3. Sync all your devices, then choose **Move my cards to FSRS-7 dates (reschedule)…**.
