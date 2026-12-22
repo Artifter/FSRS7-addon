@@ -119,8 +119,7 @@ add-on offers to restore the values Anki computes from your review history.
 
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`
-to the date, tag that commit `v<date>` and attach `fsrs7_sync.ankiaddon` under exactly
-that name: the README's download link depends on it.
+to the date, tag that commit `v<date>` and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;
