@@ -143,6 +143,9 @@ for (name, end), b in zip(cmp.BUCKETS, out.buckets):
         check(got is None and not mine or abs(got - sum(r[k] for r in mine) / len(mine)) < 1e-9, f"averages {b}")
 check(out.reviews == loss[2] and abs(out.loss_6 - loss[0] / loss[2]) < 1e-9 and abs(out.loss_7 - loss[1] / loss[2]) < 1e-9, "log loss")
 check(out.due_6 == due[6] and out.due_7 == due[7] and out.due_7[-1] > out.due_7[0], f"cards due {out.due_6} {due[6]}")
+share = sum(name == "Plain" for name, _ in made) / len(made)
+check(abs(out.retention_6 - (share * 0.77 + (1 - share) * 0.85)) < 1e-9 and abs(out.retention_7 - (share * 0.88 + (1 - share) * 0.93)) < 1e-9,
+      "the average desired retention")
 check(out.default_6 == sum(name == "Plain" for name, _ in made) and out.cards == 400 and not out.sampled, "defaults counted")
 
 # the same dates as Reschedule all cards gives
@@ -202,12 +205,12 @@ print("the dots match the truth:", ", ".join(f"{b[0]} {b[2]:.0%}/{b[4]:.0%}" for
 
 # ---- the first 30 days
 for rating in (1, 2, 3, 4):
-    a = cmp.after_first_answer(col, cfg, rating)
-    check(a.deck == cmp.after_first_answer(col, cfg, 1).deck and abs(a.days[0] - 1 / 1440) < 1e-9 and abs(a.days[-1] - 30) < 1e-9, "range")
+    a = cmp.after_first_answer(cmp.main_deck(col), cfg, rating)
+    check(a.deck == cmp.after_first_answer(cmp.main_deck(col), cfg, 1).deck and abs(a.days[0] - 1 / 1440) < 1e-9 and abs(a.days[-1] - 30) < 1e-9, "range")
     check(all(r == 1 for t, r in zip(a.days, a.six) if t < 0.99) and all(x >= y for x, y in zip(a.six, a.six[1:]))
           and all(x > y for x, y in zip(a.seven, a.seven[1:])), "FSRS-6 is flat on the first day, FSRS-7 falls at once")
 empty = Collection(os.path.join(tempfile.mkdtemp(), "c.anki2"))
 nothing = cmp.on_reviews(empty, ops.DEFAULT_CONFIG)
 check(nothing.cards == nothing.reviews == 0 and nothing.due_7 == [0] * 31, "an empty collection")
-check(cmp.after_first_answer(empty, ops.DEFAULT_CONFIG, 3).deck == "Default", "has curves too")
+check(cmp.after_first_answer(cmp.main_deck(empty), ops.DEFAULT_CONFIG, 3).deck == "Default", "has curves too")
 print(f"COMPARISON OK ({checks} checks)")

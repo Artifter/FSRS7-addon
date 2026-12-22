@@ -94,23 +94,23 @@ def day_gaps(ids, cutoff):
 # ---------------------------------------------------------------- the three comparisons
 
 def main_deck(col):
-    """The deck with the most cards that aren't suspended (None in an empty collection)."""
+    """Name and Deck Options of the deck with the most cards that aren't suspended."""
     rows = col.db.all("select (case when odid then odid else did end), count() from cards "
                       "where queue != -1 group by 1 order by 2 desc limit 1")
-    return rows[0][0] if rows else None
+    did = rows[0][0] if rows and col.decks.get(rows[0][0], default=False) else 1
+    return SimpleNamespace(name=col.decks.name(did), anki=ops.anki_options(col, did))
 
 
-def after_first_answer(col, cfg, rating):
-    """Recall over the first 30 days after the first answer on a new card."""
-    did = main_deck(col) or 1
-    anki, deck = ops.anki_options(col, did), ops.settings_for(cfg, col.decks.name(did))
-    w6, w7 = fill_6(anki.params), deck.params
+def after_first_answer(main, cfg, rating):
+    """Recall over the first 30 days after the first answer on a new card of main_deck()."""
+    deck = ops.settings_for(cfg, main.name)
+    w6, w7 = fill_6(main.anki.params), deck.params
     s6, st7 = first_6(w6, rating)[0], fsrs7.init_state(w7, rating)
     lo, hi = math.log(1 / 1440), math.log(30)
     days = [math.exp(lo + (hi - lo) * i / 240) for i in range(241)]
     return SimpleNamespace(
         days=days, six=[recall_6(w6, math.floor(t + 1e-9), s6) for t in days],
-        seven=[fsrs7.retrievability(w7, t, st7) for t in days], target=deck.retention, deck=col.decks.name(did))
+        seven=[fsrs7.retrievability(w7, t, st7) for t in days], target=deck.retention, deck=main.name)
 
 
 def on_reviews(col, cfg, progress=None, seed=1):
@@ -120,6 +120,7 @@ def on_reviews(col, cfg, progress=None, seed=1):
     buckets: [(name, reviews, recalled, FSRS-6's prediction, FSRS-7's)] with averages;
     reviews, loss_6, loss_7: log loss on answers after a day or more;
     due_6, due_7: cards that will have come due by day 0 (today) to 30;
+    retention_6, retention_7: the desired retention of those cards on average;
     default_6: how many of the cards use FSRS-6's default parameters."""
     cutoff, options, names = col.sched.day_cutoff, {}, {d.id: d.name for d in col.decks.all_names_and_ids()}
     hists = ops.read_histories(col)
@@ -130,14 +131,14 @@ def on_reviews(col, cfg, progress=None, seed=1):
     if total > MAX_CARDS:
         cards = random.Random(seed).sample(cards, MAX_CARDS)
     sums = [[0, 0, 0.0, 0.0] for _ in BUCKETS]
-    due_6, due_7 = [0] * 31, [0] * 31
+    due_6, due_7, wanted = [0] * 31, [0] * 31, []
     out = SimpleNamespace(cards=total, reviews=0, loss_6=0.0, loss_7=0.0, default_6=0, sampled=total > MAX_CARDS)
     for n, (cid, did, ctype, queue) in enumerate(cards):
         if progress and n % 200 == 0:
             progress(n, len(cards))
         if did not in options:
             anki = ops.anki_options(col, did)
-            options[did] = fill_6(anki.params), anki, ops.settings_for(cfg, names[did])
+            options[did] = fill_6(anki.params), anki, ops.settings_for(cfg, names.get(did, ""))
         w6, anki, deck = options[did]
         w7, h = deck.params, hists[cid]
         out.default_6 += not anki.params
@@ -163,11 +164,13 @@ def on_reviews(col, cfg, progress=None, seed=1):
             st6, st7 = step_6(w6, st6, gaps[i], ratings[i]), fsrs7.step(w7, st7, t, ratings[i])
         if ctype == ops.TYPE_REVIEW and queue != ops.QUEUE_SUSPENDED:
             ago = int((cutoff - ids[-1] // 1000) // DAY)
+            wanted.append((anki.retention, deck.retention))
             for due, ivl, most in ((due_6, interval_6(w6, st6[0], anki.retention), anki.max_interval),
                                    (due_7, fsrs7.interval(w7, st7, deck.retention), deck.max_interval)):
                 day = max(0, min(max(1, round(ivl)), most) - ago)
                 if day <= 30:
                     due[day] += 1
+    out.retention_6, out.retention_7 = (sum(x) / len(wanted) for x in zip(*wanted)) if wanted else (0, 0)
     scale = total / len(cards) if cards else 1
     for name, due in (("due_6", due_6), ("due_7", due_7)):
         setattr(out, name, [round(sum(due[:d + 1]) * scale) for d in range(31)])

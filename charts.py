@@ -42,7 +42,7 @@ def forgetting_graph(a, rating):
              ("10 days", 10), ("30 days", 30)]
     place = [math.log(t) for t in a.days]
     nearest = [min(range(len(a.days)), key=lambda i: abs(place[i] - math.log(t))) for _, t in ticks]
-    low = math.floor(min(a.six + a.seven) * 10 - 1e-9) / 10
+    low = math.floor(min(a.six + a.seven + [a.target]) * 10 - 1e-9) / 10
     return SimpleNamespace(
         title=f"How well you remember a new card after answering {ANSWERS[rating - 1]}",
         note="FSRS-6 counts whole days, so for the rest of the first day it assumes that you still remember. FSRS-7 "
@@ -92,12 +92,12 @@ def reviews_graph(r, cfg):
         target=None, ends=False)
 
 
-def due_graph(r, retention_6, retention_7):
+def due_graph(r):
     note = ("If all cards were rescheduled now. FSRS-7 uses the settings in this window, even before you save them; "
             "FSRS-6 uses Deck Options. Each card counts once: new cards and later repeats aren't included.")
-    if abs(retention_6 - retention_7) > 0.001:
-        note += (f" The desired retention differs (FSRS-7 {retention_7:.0%}, FSRS-6 {retention_6:.0%}), which alone "
-                 "changes these numbers.")
+    if abs(r.retention_6 - r.retention_7) > 0.001:
+        note += (f" The desired retention differs (on average {r.retention_7 * 100:.3g}% with FSRS-7, "
+                 f"{r.retention_6 * 100:.3g}% with FSRS-6), which alone changes these numbers.")
     if r.sampled:
         note += " Estimated from a part of your cards."
     top, step = nice_scale(max(r.due_6 + r.due_7))
@@ -270,7 +270,7 @@ class ComparisonTab(QWidget):
 
     def __init__(self, settings):
         super().__init__()
-        self.settings, self.cfg, self.result, self.run = settings, None, None, 0
+        self.settings, self.cfg, self.result, self.run, self.main = settings, None, None, 0, None
         self.graph, self.answer, self.numbers = QComboBox(), QComboBox(), QCheckBox("Show numbers")
         self.graph.addItems(GRAPHS)
         self.answer.addItems([f"Answered {a}" for a in ANSWERS])
@@ -312,6 +312,8 @@ class ComparisonTab(QWidget):
             self.cfg, self.result = None, None
             self.run += 1
             return self.message(f"Please correct the settings first: {problem}")
+        if self.main is None:  # asked once: later the collection may be busy calculating
+            self.main = comparison.main_deck(aqt.mw.col)
         if json.dumps(cfg, sort_keys=True) != json.dumps(self.cfg, sort_keys=True):
             self.cfg, self.result = cfg, None
             self.calculate()
@@ -352,10 +354,10 @@ class ComparisonTab(QWidget):
         self.answer.setVisible(which == 0)
         if self.cfg is None:
             return
-        col, r = aqt.mw.col, self.result
+        r = self.result
         if which == 0:
             rating = self.answer.currentIndex() + 1
-            graph = forgetting_graph(comparison.after_first_answer(col, self.cfg, rating), rating)
+            graph = forgetting_graph(comparison.after_first_answer(self.main, self.cfg, rating), rating)
         elif r is None:
             return self.message("Comparing your reviews…")
         elif isinstance(r, str):
@@ -365,9 +367,7 @@ class ComparisonTab(QWidget):
         elif which == 1:
             graph = reviews_graph(r, self.cfg)
         else:
-            did = comparison.main_deck(col)
-            graph = due_graph(r, ops.anki_options(col, did).retention,
-                              ops.settings_for(self.cfg, col.decks.name(did)).retention)
+            graph = due_graph(r)
         self.title.setText(graph.title)
         self.note.setText(graph.note)
         self.plot.show_graph(graph)

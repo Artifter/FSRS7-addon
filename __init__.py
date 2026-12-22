@@ -81,8 +81,10 @@ def on_settings():
         return
     names = [d.name for d in mw.col.decks.all_names_and_ids(include_filtered=False)]
     d = SettingsDialog(mw, get_config(), names)
-    if d.exec():
-        apply_settings(d.value())
+    cfg = d.value() if d.exec() else None
+    d.deleteLater()  # else Anki's window keeps it until Anki closes
+    if cfg:
+        apply_settings(cfg)
 
 
 def apply_settings(cfg):
@@ -163,8 +165,10 @@ def run_reschedule():
     if blocked_by_newer_version() or blocked_while_off():
         return
     d = RescheduleDialog(mw, get_config(), SYNC_FIRST)
-    if d.exec():
-        deck, keep_manual = d.choice()
+    choice = d.choice() if d.exec() else None
+    d.deleteLater()
+    if choice:
+        deck, keep_manual = choice
         rebuild(reschedule=True, keep_manual=keep_manual, within=deck)
 
 
@@ -306,9 +310,10 @@ class RemoveDialog(QDialog):
 def run_remove(intro=""):
     prepare_change()
     d = RemoveDialog(mw, intro)
-    if not d.exec():
+    agreed, forget = d.exec(), d.forget.isChecked()
+    d.deleteLater()
+    if not agreed:
         return False
-    forget = d.forget.isChecked()
 
     def done(out):
         remember_settings()

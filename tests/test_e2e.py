@@ -554,6 +554,16 @@ for fuzz in (True, False):
     check(ops.effect_of_moves(again, "A::B").changed == 0 and ops.effect_of_moves(again, "A").changed > 0, "a moved deck has nothing left to move")
 print("one deck and its effect beforehand OK")
 
+# ------------------------------------------------------------------ a card whose deck is gone doesn't stop everything
+col = new_col()
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
+lost, fine = (review_card(col, answers=((60, 3), (10, 3)), ivl=5) for _ in range(2))
+col.db.execute("update cards set did = 999 where id = ?", lost)
+check(not ops.check_collection(col).wrong and ops.first_config(col) and len(ops.training_histories(col, dict(ops.DEFAULT_CONFIG))) == 1
+      and ops.card_fsrs7_interval(col, col.get_card(lost)), "looking works")
+check(ops.rebuild_states(col, ops.get_config(col), True).moved == 2 == ops.effect_of_moves(ops.planned_moves(col, ops.get_config(col))).cards, "moving too")
+print("cards without a deck OK")
+
 # ------------------------------------------------------------------ the first settings come from Deck Options
 for fsrs in (True, False):
     col = new_col()

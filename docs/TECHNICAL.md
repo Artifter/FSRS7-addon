@@ -140,11 +140,11 @@ random 20,000.
 
 ## Building and releasing
 `./build.sh` packs the add-on. For a release, set `human_version` in `manifest.json`,
-tag that commit with the same number (e.g. `1.3.0`) and attach `fsrs7_sync.ankiaddon`.
+tag that commit with the same number (e.g. `1.3.1`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
 Most need `pip install anki` and node;
-the last eight also need `aqt pyqt6 pyqt6-webengine` and
+the last nine also need `aqt pyqt6 pyqt6-webengine` and
 `QT_QPA_PLATFORM=offscreen`.
 
 ```
@@ -160,6 +160,7 @@ python tests/test_sync_settings.py .   # settings on several devices and a phone
 python tests/test_random_sync.py .     # two computers and a phone used at random
 python tests/test_ui.py .              # menus, dialogs, automatic upkeep
 python tests/test_random_use.py .      # random sequences of everything a user can do
+python tests/test_random_windows.py .  # random clicks and keys in the windows
 python tests/test_real_anki.py .       # the real Anki app and its reviewer
 python tests/test_real_sync.py .       # the real app and its sync at startup
 python tests/test_real_dialogs.py .    # messages after an operation in the real app

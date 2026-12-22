@@ -279,7 +279,14 @@ class World:
 
     def rebuild(self):
         if addon.get_config()["enabled"]:
-            addon.rebuild(reschedule=self.rng.random() < 0.5, keep_manual=self.rng.random() < 0.5)
+            move, keep = self.rng.random() < 0.7, self.rng.random() < 0.5
+            within = self.rng.choice([None] + [self.col.decks.name(d) for d in self.decks]) if move else None
+            told = ops.effect_of_moves(ops.planned_moves(self.col, addon.get_config()), within, keep)
+            addon.rebuild(reschedule=move, keep_manual=keep, within=within)
+            if move:
+                after = ops.effect_of_moves(ops.planned_moves(self.col, addon.get_config()), within, keep)
+                assert after.now == told.after and not after.changed, f"moved as shown before: {told} {after}"
+                done["moves as shown"] += 1
 
     # ---------------------------------------------------------------- what must hold
     def check(self):

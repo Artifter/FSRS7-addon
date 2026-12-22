@@ -76,11 +76,17 @@ def get_config(col):
     return cfg
 
 
+def preset_of(col, did):
+    """A deck's preset. A card can be in a deck that is gone, until Anki's Check Database
+    puts it back into the default deck."""
+    return col.decks.config_dict_for_deck_id(did if col.decks.get(did, default=False) else 1)
+
+
 def anki_options(col, did):
     """What Deck Options say for a deck: its preset, except for a desired retention
     set for "This deck"."""
-    preset = col.decks.config_dict_for_deck_id(did)
-    own = (col.decks.get(did) or {}).get("desiredRetention")  # in percent
+    preset = preset_of(col, did)
+    own = (col.decks.get(did, default=False) or {}).get("desiredRetention")  # in percent
     return SimpleNamespace(
         retention=own / 100 if own else preset.get("desiredRetention") or 0.9,
         max_interval=int(preset.get("rev", {}).get("maxIvl") or 36500),
@@ -380,7 +386,7 @@ def ignore_dates(col, dids=None):
     """{deck id: ms} for decks whose preset has "Ignore cards reviewed before"."""
     out = {}
     for did in dids if dids is not None else [d.id for d in col.decks.all_names_and_ids()]:
-        date = col.decks.config_dict_for_deck_id(did).get("ignoreRevlogsBeforeDate") or ""
+        date = preset_of(col, did).get("ignoreRevlogsBeforeDate") or ""
         try:
             out[did] = calendar.timegm(time.strptime(date, "%Y-%m-%d")) * 1000  # UTC, like Anki
         except ValueError:

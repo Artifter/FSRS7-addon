@@ -537,6 +537,7 @@ class LaterQuery(SyncQuery):
 charts.QueryOp = LaterQuery
 result = comparison.on_reviews(col, ops.DEFAULT_CONFIG)
 result.cards, result.reviews, result.loss_6, result.loss_7, result.default_6 = 1000, 800, 0.35, 0.33, 0
+result.retention_6, result.retention_7 = 0.9, 0.875
 result.buckets = [(b[0], n, 0.9, 0.95, 0.91) if n >= 10 else (b[0], n, 0.0, 0.5, 0.5)
                   for b, n in zip(result.buckets, (3, 200, 100, 4, 300, 12, 0, 9))]
 result.due_6, result.due_7 = [100 + 7 * d for d in range(31)], [140 + 9 * d for d in range(31)]
@@ -559,7 +560,7 @@ tab.numbers.setChecked(True)
 assert [tab.table.item(0, c).text() for c in range(4)] == ["10–60 min (200 reviews)", "91%", "95%", "90%"] and tab.table.item(2, 3).text() == "–"
 tab.graph.setCurrentIndex(2)
 assert [tab.table.item(30, c).text() for c in range(3)] == ["within 30 days", "410", "310"] and tab.stack.currentIndex() == 1
-assert "retention differs (FSRS-7 88%, FSRS-6 90%)" in tab.note.text(), tab.note.text()
+assert "(on average 87.5% with FSRS-7, 90% with FSRS-6)" in tab.note.text(), tab.note.text()
 tab.numbers.setChecked(False)
 for width in (300, 640, 1500):  # draws at every size, also with the mouse on it
     tab.plot.resize(width, 240)
@@ -604,6 +605,9 @@ try:
 except RuntimeError:
     pass
 assert tab.result is None, "closing the window stops the calculation"
+# the target is inside the graph, also when nobody forgets that much in 30 days
+flat = types.SimpleNamespace(days=[0.001, 1, 30], six=[1, 0.99, 0.95], seven=[0.99, 0.98, 0.94], target=0.85, deck="x")
+assert charts.forgetting_graph(flat, 4).low == 0.8
 # what it says about fairness, few reviews and one group
 default = dict(fitted, params=ops.DEFAULT_CONFIG["params"])
 for cfg, default_6, words in ((fitted, 900, "FSRS-6 uses its default"), (default, 0, "FSRS-7 still uses its default"), (default, 900, "")):
@@ -629,7 +633,7 @@ if len(sys.argv) > 2:  # screenshots
 
 def save_in_settings(**changes):
     addon.SettingsDialog = lambda parent, cfg, names: types.SimpleNamespace(
-        exec=lambda: True, value=lambda: dict(cfg, **changes))
+        exec=lambda: True, deleteLater=lambda: None, value=lambda: dict(cfg, **changes))
     tips.clear()
     addon.on_settings()
 
@@ -730,7 +734,7 @@ col.update_card(broken)
 
 # Reschedule all cards: the dialog, the result, one undo step
 RealReschedule = addon.RescheduleDialog
-addon.RescheduleDialog = lambda *a: types.SimpleNamespace(exec=lambda: True, choice=lambda: (None, False))
+addon.RescheduleDialog = lambda *a: types.SimpleNamespace(exec=lambda: True, deleteLater=lambda: None, choice=lambda: (None, False))
 results = []
 addon.showInfo = lambda text, **k: results.append(text)
 due = col.get_card(card2).due
@@ -806,7 +810,7 @@ assert "couldn't be calculated: odd" in d.summary.text() and d.go.isEnabled()
 ops.planned_moves = planned
 col.remove_notes([col.get_card(exam_card).nid])
 addon.run_upkeep()
-addon.RescheduleDialog = lambda *a: types.SimpleNamespace(exec=lambda: True, choice=lambda: (None, False))
+addon.RescheduleDialog = lambda *a: types.SimpleNamespace(exec=lambda: True, deleteLater=lambda: None, choice=lambda: (None, False))
 due = col.get_card(card2).due
 mw.progress.want_cancel = lambda: True
 tips.clear()
