@@ -24,8 +24,8 @@ It is also more accurate. Prediction error (log loss, lower is better) for about
 
 | | FSRS-6 | FSRS-7 |
 |---|---|---|
-| All reviews, same-day included | 0.384 | **0.319** |
-| Reviews after a day or more | 0.344 | **0.337** |
+| All reviews, same-day included | 0.384 | **0.321** |
+| Reviews after a day or more | 0.346 | **0.340** |
 
 ## Setup
 1. Download `fsrs7_sync.ankiaddon` from the
