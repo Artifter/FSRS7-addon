@@ -274,6 +274,14 @@ for answer in (False, True):
         w, h = [0.5] * 34, ops.read_histories(col)[card.id]
         want = sys.modules["fsrs7_sync.history"].replay(sys.modules["fsrs7_sync.fsrs7"], w, h)
         assert abs(ops.card_state(col.get_card(card.id))[0][0] / want[0] - 1) < 0.01
+# the same parameters again: says so, asks and changes nothing
+told, addon.showInfo = [], lambda text, **k: told.append(text)
+addon.askUser = lambda text, **k: 1 / 0
+same = [round(x, 4) for x in ops.get_config(col)["params"]]
+addon.optimizer.optimize = lambda data, **k: (same, 0.3, 0.3, False)
+kept = col.get_config(ops.CONFIG_KEY)
+addon.on_optimize()
+assert "up to date" in told[-1] and col.get_config(ops.CONFIG_KEY) == kept, told
 addon.optimizer = real_optimizer
 ops.save_settings(col, dict(ops.get_config(col), params=current))
 warned.clear()

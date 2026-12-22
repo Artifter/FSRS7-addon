@@ -142,11 +142,14 @@ def on_optimize():
 
     def done(res):
         w, before, after, better, used = res
+        if all(abs(a - b) < 1e-4 for a, b in zip(w, start)):
+            showInfo(f"Your FSRS-7 parameters are up to date. Optimizing on {used} gave the same ones again.")
+            return
         if not better and not askUser(
                 f"Optimized on {used}, but the new parameters don't predict them better than your "
-                f"current ones (log loss {after:.4f}, now {before:.4f}).\n\nUse the new ones anyway? "
-                "Only useful if you optimized with an older version of this add-on, which didn't "
-                "guard against very short same-day intervals and sudden interval jumps.",
+                f"current ones (log loss {after:.4f}, now {before:.4f}; lower is better).\n\n"
+                "Use the new ones anyway? Keeping the current ones is fine, unless you last optimized with a "
+                "version from before 22 December 2026: those also learned from deleted cards.",
                 defaultno=True):
             return
         cfg2 = get_config()
