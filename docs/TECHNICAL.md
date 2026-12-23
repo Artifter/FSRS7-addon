@@ -145,6 +145,9 @@ It trains on the cards that will use the parameters: not on decks with their own
 decks FSRS-7 isn't used for, not on suspended cards (as in Anki), and not on the
 reviews of deleted cards, which Anki keeps in its log.
 
+The number of reviews it shows leaves out the first answer of every card. Same-day reviews
+in it are those on the same Anki day as the answer before, not within 24 hours.
+
 ## Comparison with FSRS-6
 **Settings… › Compare with FSRS-6** only reads. `comparison.py` calculates and `charts.py`
 draws. The FSRS-6 side is a port of fsrs-rs's `model_v6.rs` with the parameters, desired

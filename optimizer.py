@@ -73,9 +73,9 @@ def clip(p):
     return p
 
 
-def build_dataset(histories, max_reviews=None, seed=42):
-    """[(ratings, days since the previous review, training weights, evaluation
-    weights)] for complete histories with >= 2 reviews."""
+def usable(histories, max_reviews=None, seed=42):
+    """The answers of the cards to train on: complete histories with >= 2 reviews, a
+    random part of them if there are more reviews than max_reviews."""
     cards = [h["revs"] for h in histories.values() if h["complete"] and len(h["revs"]) >= 2]
     if max_reviews and sum(len(revs) - 1 for revs in cards) > max_reviews:
         random.Random(seed).shuffle(cards)
@@ -86,6 +86,13 @@ def build_dataset(histories, max_reviews=None, seed=42):
             kept.append(revs)
             n += len(revs) - 1
         cards = kept
+    return cards
+
+
+def build_dataset(histories, max_reviews=None, seed=42):
+    """[(ratings, days since the previous review, training weights, evaluation
+    weights)] for the usable histories."""
+    cards = usable(histories, max_reviews, seed)
     # recency: position of each item among all items in review-time order
     stamps = sorted(rid for revs in cards for rid, _ in revs[1:])
     n = len(stamps)

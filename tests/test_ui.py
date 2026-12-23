@@ -3,6 +3,7 @@ a stand-in main window. Needs: pip install aqt pyqt6 pyqt6-webengine
 
     QT_QPA_PLATFORM=offscreen python tests/test_ui.py ADDON_DIR
 """
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -271,7 +272,7 @@ other = [round(x, 4) for x in real_optimizer.clip([x * 1.1 for x in current])]
 for answer in (False, True):
     seen, questions = {}, []
     training.optimizer = types.SimpleNamespace(
-        Cancelled=real_optimizer.Cancelled, build_dataset=lambda h, max_reviews: [([3] * 500,)],
+        Cancelled=real_optimizer.Cancelled, build_dataset=lambda h, max_reviews: [([3] * 500,)], usable=lambda h, limit: [], MAX_SEQ_LEN=1024,
         optimize=lambda data, **k: seen.update(k) or (other, 0.3, 0.31, False))
     addon.askUser = lambda text, **k: questions.append((text, k)) or answer
     addon.on_optimize()
@@ -290,6 +291,33 @@ kept = col.get_config(ops.CONFIG_KEY)
 addon.on_optimize()
 assert "up to date" in told[-1] and col.get_config(ops.CONFIG_KEY) == kept, told
 training.optimizer = real_optimizer
+
+# how many of the reviews were on the same day: counted again by the date, with Anki's days
+rng, cutoff = random.Random(4), col.sched.day_cutoff
+rollover = datetime.datetime.fromtimestamp(cutoff).hour
+
+
+def the_day(ms):
+    return (datetime.datetime.fromtimestamp(ms / 1000) - datetime.timedelta(hours=rollover)).date()
+
+
+for _ in range(60):
+    some = {}
+    for cid in range(rng.randint(0, 40)):
+        t, revs = cutoff - rng.uniform(5, 25) * 86400, []
+        for _ in range(rng.randint(2, 12)):
+            revs.append((int(t * 1000), rng.randint(1, 4)))
+            t += rng.choice([60, 3000, 20000, 60000, 80000, 90000, 200000]) * rng.uniform(0.5, 1.5)
+        some[cid] = {"revs": revs, "complete": True}
+    for limit in (10 ** 6, 40):
+        cards = real_optimizer.usable(some, limit)
+        assert [[r for _, r in revs] for revs in cards] == [c[0] for c in real_optimizer.build_dataset(some, max_reviews=limit)], "described are the reviews that are used"
+        n, same_day = sum(len(revs) - 1 for revs in cards), sum(the_day(a[0]) == the_day(b[0]) for revs in cards for a, b in zip(revs, revs[1:]))
+        want = f"{n:,} reviews of {len(cards):,} cards" + (f" (including {same_day:,} same-day review{'s' * (same_day != 1)})" if same_day else "")
+        assert training.described(cards, cutoff) == want, (training.described(cards, cutoff), want)
+for hours, said in (((0.05, 23.9), " (including 1 same-day review)"), ((23.9, 24.1), "")):  # nearly 24 hours, but one day; 12 minutes, but the next day
+    revs = [(int((cutoff - 5 * 86400 + h * 3600) * 1000), 3) for h in hours]
+    assert training.described([revs], cutoff) == "1 reviews of 1 cards" + said, hours
 ops.save_settings(col, dict(ops.get_config(col), params=current))
 warned.clear()
 addon.on_optimize()  # this collection has a handful of reviews
@@ -458,7 +486,7 @@ class Job(SyncQuery):
 
 settings_module.QueryOp = Job
 trained = types.SimpleNamespace(params=[round(x + 0.02, 4) for x in ops.DEFAULT_CONFIG["params"]], before=0.4, after=0.35, better=True,
-                                same=False, used="500 reviews of 90 cards")
+                                same=False, used="500 reviews of 90 cards (including 120 same-day reviews)")
 real_train, seen_there = training.train, []
 
 
@@ -480,7 +508,8 @@ assert panel.running and not d.save.isEnabled() and panel.button.text() == "Stop
 jobs.pop()()
 assert shown == [("Optimizing on 500 reviews of 90 cards… about 7 s left", 3, 12, "Stop", False)], shown
 assert seen_there[-1] == (dict(two, retention=0.83), None), "it uses the settings in the window"
-assert d.value()["params"] == trained.params and d.save.isEnabled() and not panel.running and "Press Save" in panel.status.text()
+assert d.value()["params"] == trained.params and d.save.isEnabled() and not panel.running and panel.status.text().startswith(
+    "New parameters for “All decks” from 500 reviews of 90 cards (including 120 same-day reviews). Log loss 0.4000 → 0.3500, lower is better. Press Save")
 assert col.get_config(ops.CONFIG_KEY) == kept, "nothing is saved before Save"
 panel.target.setCurrentIndex(1)
 panel.button.click()
