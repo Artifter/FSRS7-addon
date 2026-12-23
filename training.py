@@ -3,7 +3,7 @@ import time
 from types import SimpleNamespace
 
 from . import collection_ops as ops
-from . import optimizer
+from . import comparison, optimizer
 
 
 def targets(cfg):
@@ -13,6 +13,15 @@ def targets(cfg):
     return [shared] + [r["deck"] for r in cfg["decks"]]
 
 
+def described(cards, cutoff):
+    """The reviews used, in words. The first answer of a card isn't one of them. Same day
+    means Anki's day, which starts at `cutoff`, and not 24 hours."""
+    gaps = [gap for revs in cards for gap in comparison.day_gaps([rid for rid, _ in revs], cutoff)[1:]]
+    same_day = sum(gap == 0 for gap in gaps)
+    text = f"{len(gaps):,} reviews of {len(cards):,} cards"
+    return f"{text} (including {same_day:,} same-day review{'' if same_day == 1 else 's'})" if same_day else text
+
+
 def train(col, cfg, deck, cancelled, show):
     """Fit the shared parameters (deck=None) or those of a listed deck.
 
@@ -20,9 +29,10 @@ def train(col, cfg, deck, cancelled, show):
     called about four times a second, both in the background."""
     rule = None if deck is None else next(r for r in cfg["decks"] if r["deck"] == deck)
     start = (rule or {}).get("params") or cfg["params"]
-    data = optimizer.build_dataset(ops.training_histories(col, cfg, deck), max_reviews=int(cfg["optimizerMaxReviews"]))
+    histories, limit = ops.training_histories(col, cfg, deck), int(cfg["optimizerMaxReviews"])
+    data = optimizer.build_dataset(histories, max_reviews=limit)
     n_items = sum(len(c[0]) - 1 for c in data)
-    used = f"{n_items:,} reviews of {len(data):,} cards"
+    used = described([revs[:optimizer.MAX_SEQ_LEN] for revs in optimizer.usable(histories, limit)], col.sched.day_cutoff)
     if n_items < 400:
         raise ValueError(f"Only {n_items} usable reviews; at least 400 are needed. Reviews of deleted and "
                          "suspended cards don't count.")

@@ -232,8 +232,8 @@ class OptimizePanel(QWidget):
         elif not self.use(deck, result.params):
             self.say(f"“{name}” isn't listed under Decks any more, so nothing was changed.")
         else:
-            self.say(f"New parameters for “{name}” from {result.used} (log loss {result.before:.4f} → "
-                     f"{result.after:.4f}, lower is better). Press Save to use them. Cards that are already "
+            self.say(f"New parameters for “{name}” from {result.used}. Log loss {result.before:.4f} → "
+                     f"{result.after:.4f}, lower is better. Press Save to use them. Cards that are already "
                      "scheduled keep their dates.")
 
 

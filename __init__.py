@@ -134,8 +134,8 @@ def on_optimize():
                     r["params"] = res.params
         ops.save_settings(mw.col, cfg2)
         remember_settings()
-        showInfo(f"New FSRS-7 parameters saved for {target} (log loss {res.before:.4f} → {res.after:.4f}, "
-                 f"{res.used}).\n\nYour next answers use them. Cards that are already scheduled keep their "
+        showInfo(f"New FSRS-7 parameters saved for {target}, from {res.used}. Log loss {res.before:.4f} → {res.after:.4f}, "
+                 f"lower is better.\n\nYour next answers use them. Cards that are already scheduled keep their "
                  f"dates. To move them too, use “{names.MOVE}”.")
         run_upkeep(thorough=True)  # the cards' states follow the parameters
 
