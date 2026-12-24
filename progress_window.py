@@ -21,6 +21,8 @@ def today(r):
     """Today in words."""
     n, expected, right, luck = r.answers[1]
     new = f"{r.new:,} new card{'' if r.new == 1 else 's'}"
+    if not n and r.unseen:  # e.g. new cards that got a date by hand
+        return f"{cards(r.unseen)}{f' and {new}' if r.new else ''} today, but no prediction yet to compare with."
     if not n:
         return f"No reviews yet today, but {new}." if r.new else "No reviews yet today."
     text = (f"{n:,} review{'' if n == 1 else 's'} today{f' and {new}' if r.new else ''}. FSRS-7 expected you to "

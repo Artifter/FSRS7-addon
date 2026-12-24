@@ -732,6 +732,14 @@ check((col.db.all("select * from cards"), revlog(col), col.mod) == before, "look
 d, p = out.decks["Default"], out.decks["Part"]
 check((d.reviews, d.learning, d.early, d.retention, d.anki_retention) == (3, 0, 3, 0.9, 0.8), f"{d}")
 check((p.reviews, p.learning, p.early) == (0, 1, 0) and 0.7 < p.recall < 1 and 2.7 < d.recall < 3, f"{p} {d}")
+ahead = col.sched.get_or_create_filtered_deck(0)
+ahead.name = "Ahead"
+del ahead.config.search_terms[1:]
+ahead.config.search_terms[0].search, ahead.config.search_terms[0].limit = f"cid:{cids[3]},{cids[4]}", 9
+col.sched.add_or_update_filtered_deck(ahead)
+d = ops.check_collection(col).decks["Default"]
+check((d.reviews, d.early) == (5, 3), f"cards in a filtered deck can be studied, but their dates are not too early {d}")
+col.sched.empty_filtered_deck(col.decks.id("Ahead"))
 c = col.get_card(cids[4])
 c.custom_data = c.custom_data.replace('"s7":', '"s7":9')
 col.update_card(c)
@@ -759,22 +767,103 @@ for c, low, high in ((easy, 1, 2), (hard, 9, 10)):
     check(not hists[c]["complete"] and low < d < high and abs(d - col.compute_memory_state(c).difficulty) < 0.3,
           f"an incomplete history starts from the difficulty in the log: {d}")
 # a card moved to a deck with its own parameters, and a card that came in by sync
-snap = ops.cards_to_repair(col, None)[1]
+snap = ops.cards_to_repair(col, ops.get_config(col), None)[1]
 own = [round(x * 1.1, 4) for x in ops.DEFAULT_CONFIG["params"]]
 part = col.decks.id("Own")
 ops.save_settings(col, dict(ops.get_config(col), decks=[{"deck": "Own", "params": sys.modules["fsrs7_sync.optimizer"].clip(own)}]))
 ops.restore_states(col, ops.get_config(col), ops.all_state_cids(col))
-found, snap = ops.cards_to_repair(col, snap)
+found, snap = ops.cards_to_repair(col, ops.get_config(col), snap)
 check(not found, f"nothing to do {found}")
 col.set_deck([easy], part)
-found, snap = ops.cards_to_repair(col, snap)
+found, snap = ops.cards_to_repair(col, ops.get_config(col), snap)
 check(found == [easy] and [c.id for c in ops.cards_with_wrong_state(col, ops.get_config(col), found)] == [easy], "moved card")
 col.db.execute("update col set usn = 7")
-_, snap = ops.cards_to_repair(col, snap, thorough=True)
-check(not ops.cards_to_repair(col, snap, thorough=True)[0], "all compared")
+_, snap = ops.cards_to_repair(col, ops.get_config(col), snap, thorough=True)
+check(not ops.cards_to_repair(col, ops.get_config(col), snap, thorough=True)[0], "all compared")
 col.db.execute("update cards set usn = 7 where id = ?", hard)
-check(ops.cards_to_repair(col, snap, thorough=True)[0] == [hard] and not ops.cards_to_repair(col, snap)[0], "a card changed by a sync")
+check(ops.cards_to_repair(col, ops.get_config(col), snap, thorough=True)[0] == [hard] and not ops.cards_to_repair(col, ops.get_config(col), snap)[0], "a card changed by a sync")
 print("states and the review log OK")
+
+# ------------------------------------------------------------------ filtered decks that reschedule
+col = new_col()
+col.set_config("fsrs", True)
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fuzz=False))
+learning, relearning = add_card(col, 1, "learning"), review_card(col, answers=((30, 3), (10, 3)), ivl=10)
+ops.restore_states(col, ops.get_config(col), [relearning])
+answer(col, learning, CardAnswer.AGAIN)
+answer(col, relearning, CardAnswer.AGAIN)
+fresh = [add_card(col, 1, f"new {i}") for i in range(2)]
+f = col.sched.get_or_create_filtered_deck(0)
+f.name = "F"
+del f.config.search_terms[1:]
+f.config.search_terms[0].search, f.config.search_terms[0].limit = "deck:Default", 9
+col.sched.add_or_update_filtered_deck(f)
+fid = col.decks.id("F")
+check(all(col.get_card(c).did == fid for c in (learning, relearning, *fresh)), "all in it")
+for cid, rating in ((learning, CardAnswer.GOOD), (relearning, CardAnswer.GOOD), (fresh[0], CardAnswer.AGAIN), (fresh[1], CardAnswer.GOOD)):
+    c = answer(col, cid, rating)
+    check((c.did == fid) == (c.type != 2), f"in the filtered deck while it comes back today, home after that: {c.did == fid} type {c.type}")
+check(c.type == 2 and c.did == 1 and c.odid == 0 and c.due == col.sched.today + c.ivl, "a new card's Good goes home")
+print("filtered decks OK")
+
+# ------------------------------------------------------------------ answers without the script: Grade Now, Forget
+col = new_col()
+col.set_config("fsrs", True)
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fuzz=False))
+cfg, params = ops.get_config(col), ops.DEFAULT_CONFIG["params"]
+lapse, reset = [review_card(col, answers=((60, 3), (40, 3), (10, 3)), ivl=30) for _ in range(2)]
+ops.restore_states(col, cfg, [lapse, reset])
+for c in (lapse, reset):
+    answer(col, c, CardAnswer.GOOD)
+snap, newest = ops.cards_to_repair(col, cfg, None)[1], col.db.scalar("select max(id) from revlog")
+check(not ops.catch_up(col, cfg, newest - 1) and not ops.missed_answers(col, [lapse, reset]), "answers with the script need nothing")
+before = {c: col.get_card(c).custom_data for c in (lapse, reset)}
+time.sleep(0.01)
+col._backend.grade_now(card_ids=[lapse], rating=0)
+name = col.undo_status().undo
+check(col.get_card(lapse).custom_data == before[lapse], "Anki's Grade Now doesn't run the script")
+check(ops.cards_to_repair(col, cfg, snap)[0] == [lapse], "also seen by the look on returning to the deck list")
+check(ops.catch_up(col, cfg, newest), "noticed")
+state = history.replay(fsrs7, params, ops._histories_for(col, [lapse])[lapse])
+check(all(abs(a / b - 1) < 1e-3 for a, b in zip(ops.card_state(col.get_card(lapse))[0], state)) and state[0] < 10, f"the lapse counts {state}")
+check(col.undo_status().undo == name and not ops.catch_up(col, cfg, newest), "one undo step, once")
+col.undo()
+check(col.get_card(lapse).custom_data == before[lapse] and col.db.scalar("select max(id) from revlog") == newest, "undone together")
+col.sched.schedule_cards_as_new([reset])
+col.sched.set_due_date([reset], "0")
+check(col.get_card(reset).custom_data == before[reset] and ops.catch_up(col, cfg, newest), "Forget, then Set due date")
+check(ops.card_state(col.get_card(reset)) is None, "what was known before Forget is gone")
+print("answers without the script OK")
+
+# ------------------------------------------------------------------ dates set by hand, little room in customData
+hand, moved, new = [review_card(col, answers=((60, 3), (40, 3), (10, 3)), ivl=30) for _ in range(3)]
+col.sched.set_due_date([hand, moved], "10")
+rid = int(time.time() * 1000) + 5000
+for i, (c, kind, factor) in enumerate(((hand, 3, 0), (moved, 1, 2500), (new, 3, 0))):
+    col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)", rid + i, c, -1, 3, 30, 30, factor, 5000, kind)
+check(ops.dates_set_by_hand(col) >= {hand} and not ops.dates_set_by_hand(col) & {moved, new}, "studied ahead without rescheduling: the date by hand stays")
+card = col.get_card(new)
+full = 100 - len('{"n":"","s7":12.346,"f7":123.46,"d7":4.5679,"t7":1798108591}')  # with 5 digits
+for more, digits in ((0, 5), (1, 4), (3, 4), (4, 3), (5, 3)):
+    note = "x" * (full + more)
+    card.custom_data = json.dumps({"n": note, "s7": 1.0, "f7": 2.0, "d7": 3.0, "t7": 5}, separators=(",", ":"))
+    check(ops._store_state(card, (12.3456789, 123.456789, 4.56789), 1798108591000) == "changed", f"room for {more} more")
+    check(ops.card_state(card)[0] == tuple(float(f"{x:.{digits}g}") for x in (12.3456789, 123.456789, 4.56789)), f"{digits} digits: {card.custom_data}")
+    check(len(card.custom_data) <= 100 and ops._store_state(card, (12.3456789, 123.456789, 4.56789), 1798108591000) == "same", "fits")
+card.custom_data = json.dumps({"n": "x" * 60, "s7": 1.0, "f7": 2.0, "d7": 3.0, "t7": 5}, separators=(",", ":"))
+check(ops._store_state(card, (12.3456789, 123.456789, 4.56789), 1798108591000) == "dropped" and json.loads(card.custom_data) == {"n": "x" * 60},
+      "no room: no state instead of an old one")
+check(ops._store_state(card, (12.3456789, 123.456789, 4.56789), 1798108591000) == "full", "and nothing more to do")
+print("dates by hand, little room OK")
+
+# ------------------------------------------------------------------ check my cards before FSRS-7 was ever switched on
+col = new_col()
+review_card(col)
+out = ops.check_collection(col)
+check(not out.enabled and not out.problems and out.missing == 1, f"off, nothing wrong {out}")
+ops.save_settings(col, ops.get_config(col))
+col.set_config("cardStateCustomizer", "")
+check("doesn't match the settings" in ops.check_collection(col).problems[0], "but a script taken out later is noticed")
 
 # ------------------------------------------------------------------ renamed decks, per-deck limits
 col = new_col()
@@ -792,6 +881,18 @@ for deck, most in ((did, 7), (sub, 7), (other, None)):
 col.decks.rename(did, "Finals")
 cfg = ops.get_config(col)
 check(ops.link_decks(col, cfg) and cfg["decks"][0]["deck"] == "Finals" and not ops.link_decks(col, cfg), "rename followed")
+# a listed deck gets the name of another listed one that was deleted: its own settings count
+for order in (1, -1):
+    kept, gone = col.decks.id("Japanese 2"), col.decks.id("Japanese")
+    two = dict(ops.DEFAULT_CONFIG, decks=[{"deck": "Japanese", "id": gone, "retention": 0.95}, {"deck": "Japanese 2", "id": kept, "retention": 0.8}][::order])
+    col.decks.remove([gone])
+    check(not ops.link_decks(col, two) and len(two["decks"]) == 2, "deleted: nothing yet")
+    col.decks.rename(col.decks.get(kept), "Japanese")
+    check(ops.link_decks(col, two) and two["decks"] == [{"deck": "Japanese", "id": kept, "retention": 0.8}] and not ops.validate(two) and not ops.link_decks(col, two), f"one rule {two}")
+    col.decks.remove([kept])
+    again = col.decks.id("Japanese")
+    check(ops.link_decks(col, two) and two["decks"][0]["id"] == again, "made again: its settings are back")
+    col.decks.remove([again])
 ops.save_settings(col, cfg)
 check(answer(col, add_card(col, sub, "renamed"), CardAnswer.EASY).ivl == 7, "limit applies after the rename")
 print("deck rules follow renames, per-deck maximum interval OK")
@@ -866,13 +967,13 @@ for case in range(150):
 check(min(kinds.values()) > 10, f"all kinds of history covered: {kinds}")
 ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
 ops.restore_states(col, ops.get_config(col), ops.all_state_cids(col))
-snap = ops.cards_to_repair(col, None)[1]
+snap = ops.cards_to_repair(col, ops.get_config(col), None)[1]
 conf["ignoreRevlogsBeforeDate"] = ""
 col.decks.update_config(conf)
 skip = ops.missing_state_cids(col)
-edited, snap = ops.cards_to_repair(col, snap, skip=skip)
+edited, snap = ops.cards_to_repair(col, ops.get_config(col), snap, skip=skip)
 check(set(edited) == set(col.db.list("select id from cards where did = ? and type != 0", dated)), "changing the date updates that deck's cards")
-check(not ops.cards_to_repair(col, snap, skip=skip)[0], "once")
+check(not ops.cards_to_repair(col, ops.get_config(col), snap, skip=skip)[0], "once")
 print(f"“Ignore cards reviewed before” like Anki OK {dict(kinds)}")
 
 print(f"E2E OK ({ok_count} checks)")

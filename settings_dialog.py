@@ -3,7 +3,7 @@ import aqt
 from aqt.operations import QueryOp
 from aqt.qt import (
     QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QEvent, QFormLayout,
-    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, Qt, QTableWidget,
+    QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, Qt, QTableWidget,
     QTableWidgetItem, QTabWidget, QTimer, QVBoxLayout, QWidget,
 )
 from aqt.utils import askUser, showWarning
@@ -12,6 +12,7 @@ from . import collection_ops as ops
 from . import training
 from .charts import ComparisonTab
 from .insights_tab import InsightsTab
+from .pick import narrow, pick
 
 SHARED = "Same as all"
 COL_DECK, COL_RETENTION, COL_MAX, COL_PARAMS = range(4)
@@ -149,6 +150,7 @@ class OptimizePanel(QWidget):
         self.settings, self.use, self.busy = settings, use, busy
         self.run, self.running = 0, False
         self.target, self.button = _Choice(), QPushButton("Optimize")
+        narrow(self.target)
         self.button.setAutoDefault(False)
         self.button.clicked.connect(lambda _=False: self.stop("Stopped. Nothing was changed.") if self.running
                                     else self.start())
@@ -226,15 +228,17 @@ class OptimizePanel(QWidget):
                 success=finished).failure(failed).run_in_background()
 
     def finish(self, deck, name, result):
+        question = training.question(result)
         if result.same:
             self.say(training.up_to_date(result))
-        elif not result.better and not askUser(training.use_anyway(result), parent=self.window(), defaultno=True):
+        elif question and not askUser(question, parent=self.window(), defaultno=True):
             self.say("Your current parameters were kept.")
         elif not self.use(deck, result.params):
             self.say(f"“{name}” isn't listed under Decks any more, so nothing was changed.")
         else:
-            self.say(f"New parameters for “{name}” from {result.used}. Log loss {result.before:.4f} → "
-                     f"{result.after:.4f}, lower is better. Press Save to use them. Cards that are already "
+            self.say((f"Optimized on {result.used}. {result.instead}" if result.instead else
+                      f"New parameters for “{name}” from {result.used}. Log loss {result.before:.4f} → "
+                      f"{result.after:.4f}, lower is better.") + " Press Save to use them. Cards that are already "
                      "scheduled keep their dates.")
 
 
@@ -385,7 +389,7 @@ class SettingsDialog(QDialog):
 
     def ask_deck(self):
         free = [n for n in self.deck_names if n not in [r["deck"] for r in self.rules]]
-        name, ok = QInputDialog.getItem(self, "Add deck", "Deck (subdecks are included):", free, 0, False)
+        name, ok = pick(self, "Add deck", "Deck (subdecks are included):", free)
         if ok and name:
             self.add_rule({"deck": name})
             self.follow_shared()

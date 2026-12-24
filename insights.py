@@ -59,7 +59,7 @@ def costly(col):
         forgotten = sum(day(rid) > day(first[cid]) for rid in again)
         if forgotten >= FORGOTTEN:
             rows.append(SimpleNamespace(id=cid, seconds=took / 1000, answers=answers, forgotten=forgotten))
-    rows = sorted(rows, key=lambda r: (-r.seconds, r.id))[:AT_MOST]
+    rows = sorted(rows, key=lambda r: (-r.seconds, -r.forgotten, r.id))[:AT_MOST]
     texts = _texts(col, [r.id for r in rows])
     for r in rows:
         r.text, did = texts.get(r.id, ("(no text)", 1))

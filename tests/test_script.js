@@ -105,6 +105,35 @@ console.log('Anki memory state untouched in every case: OK');
   keepsMem(stale);
   console.log('stored state older than the last answer -> Anki\'s memory state used instead: OK');
 }
+// A learning card that got a date by hand ("Set due date"): Anki gives it interval 0 and
+// counts the days from there. Its state isn't outdated.
+{
+  const now = Math.floor(Date.now()/1000), nexts = [relrn, rv(9), rv(12), rv(20)], own = {s7:0.6, f7:0.5, d7:5.2, t7:now - 14*86400};
+  const pick = r => JSON.stringify([r.states.good.normal.review.scheduledDays, r.states.easy.normal.review.scheduledDays, r.customData.good.s7]);
+  for (const late of [0, 3]) {
+    const by_hand = run(rv(0, late), nexts, own), right = run(rv(14, 14), nexts, own);
+    if (pick(by_hand) !== pick(right)) throw new Error('date by hand on a learning card: ' + pick(by_hand) + ' instead of ' + pick(right));
+  }
+  console.log('learning card with a date set by hand keeps its state: OK');
+}
+// In a filtered deck Anki keeps the cards that come back today and sends the others home. It tells
+// them apart by the wrapping, which has to follow FSRS-7's interval.
+{
+  const wrap = n => ({filtered:{rescheduling:{originalState:n}}});
+  for (const [steps, cur, cd] of [['new', {new:{position:1}}, {}], ['learning', {learning:{...lrn.learning, elapsedSecs:3600}}, {s7:0.6, f7:0.5, d7:5, t7:Math.floor(Date.now()/1000) - 3600}],
+                                  ['review', rv(10), {s7:21.5, f7:237, d7:5, t7:Math.floor(Date.now()/1000) - 10*86400}]]) {
+    const states = {current:wrap(cur), again:wrap(steps === 'review' ? relrn : lrn), hard:steps === 'review' ? {normal:rv(9)} : wrap(lrn), good:{normal:rv(12)}, easy:{normal:rv(20)}};
+    const customData = {again:{...cd},hard:{...cd},good:{...cd},easy:{...cd}};
+    new Function('FSRS7_CONFIG','states','customData','ctx',core+glue)({enabled:true,params:P,retention:0.9,fuzz:false,maxInterval:36500,decks:[]},states,customData,{deckName:'Default',seed:42});
+    const home = ['again','hard','good','easy'].map(k => {
+      const n = states[k].normal || states[k].filtered.rescheduling.originalState;
+      if (!states[k].normal !== !n.review) throw new Error(steps + ', ' + k + ': ' + JSON.stringify(states[k]));
+      return !!states[k].normal;
+    });
+    if (home[0] || !home[3]) throw new Error('the test needs both kinds: ' + steps + ' ' + home);
+  }
+  console.log('filtered deck: only cards that come back today stay in it: OK');
+}
 // The same in (re)learning, where a missed lapse would even be ignored: Anki tells
 // the time since the last answer in seconds.
 {

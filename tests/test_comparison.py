@@ -83,11 +83,15 @@ for name, cid in made:
     w = cmp.fill_6(opt.params)
     ids = [r[0] for r in h["revs"]]
     st = cmp.first_6(w, h["revs"][0][1]) if h["complete"] else cmp.start_6(w, h, opt.sm2_retention)
-    cut += not h["complete"]
+    if not h["complete"]:  # FSRS-7 starts from the same stability, also if "Historical retention" isn't 90%
+        cut += 1
+        mine = fsrs7.s90(ops.DEFAULT_CONFIG["params"], history.replay(fsrs7, ops.DEFAULT_CONFIG["params"], dict(h, revs=h["revs"][:1])))
+        check(abs(mine / st[0] - 1) < 1e-3, f"{name} {h}: {mine} {st}")
     for gap, (_, rating) in list(zip(cmp.day_gaps(ids, col.sched.day_cutoff), h["revs"]))[1:]:
         st = cmp.step_6(w, st, gap, rating)
     check(abs(st[0] / anki.stability - 1) < 2e-3 and abs(st[1] - anki.difficulty) < 5e-3, f"{name} {h}: {st} {anki}")
 check(cut > 60, "histories cut off at the start are covered")
+check(ops._histories_for(col, [cid for _, cid in made]) == hists, "a few cards are read like all")
 print(f"FSRS-6 equals Anki's own on {len(made)} histories, {cut} of them cut off")
 
 # ---- parameters of older versions, retention for one deck
@@ -161,6 +165,7 @@ share = sum(name == "Plain" for name, _ in made) / len(made)
 check(abs(out.retention_6 - (share * 0.77 + (1 - share) * 0.85)) < 1e-9 and abs(out.retention_7 - (share * 0.88 + (1 - share) * 0.93)) < 1e-9,
       "the average desired retention")
 check(out.default_6 == sum(name == "Plain" for name, _ in made) and out.cards == 400 and not out.sampled, "defaults counted")
+check(out.default_7 == 400 and cmp.on_reviews(col, dict(cfg, decks=[{"deck": "Tuned", "params": own}])).default_7 == out.default_6, "for each card")
 
 # the same dates as Reschedule all cards gives
 ops.save_settings(col, dict(cfg, fuzz=False))
@@ -175,6 +180,7 @@ fewer = cmp.on_reviews(col, dict(cfg, onlyListedDecks=True))
 check(fewer.cards == sum(name == "Tuned" for name, _ in made) and fewer.default_6 == 0, "only covered decks")
 cmp.MAX_CARDS = 100
 some = cmp.on_reviews(col, cfg)
+check(some.default_7 == 400 and abs(some.default_6 - out.default_6) < 80, "the defaults of a sample are scaled up too")
 check(some.sampled and some.cards == 400 and 0.6 < some.due_7[-1] / out.due_7[-1] < 1.4, f"a sample is scaled up {some.due_7[-1]} {out.due_7[-1]}")
 
 # ---- reviews of someone who forgets exactly as FSRS-7 says, logged like Anki logs them:

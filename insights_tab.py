@@ -26,6 +26,8 @@ def spent(seconds):
 
 def costly_title(r):
     n = len(r.cards)
+    if not r.total:  # e.g. imported reviews
+        return f"You forgot {'this card' if n == 1 else f'these {n} cards'} most often. How long your reviews took wasn't recorded."
     share = r.seconds / r.total
     return (f"{'This card' if n == 1 else f'These {n} cards'} took {'less than 1%' if share < 0.01 else percent(share)} of your time "
             f"in the last {insights.SPAN} days ({spent(r.seconds)} of {spent(r.total)})")

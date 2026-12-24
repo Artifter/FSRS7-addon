@@ -30,6 +30,7 @@ app = Q.QApplication([])
 hidden = []
 sys.excepthook = lambda kind, err, tb: hidden.append("".join(traceback.format_exception(kind, err, tb)))
 mw = Q.QMainWindow()
+mw.state = "overview"
 folder = tempfile.mkdtemp()
 mw.col, mw.update_undo_actions, mw.on_sync_button_clicked = None, lambda: None, lambda: None
 mw.form = types.SimpleNamespace(menuTools=Q.QMenu())
@@ -90,7 +91,7 @@ for module in [addon] + windows[:1]:
     module.showWarning = lambda text, **k: said.append(text)
     module.askUser = lambda text, **k: rng.random() < 0.5
 addon.showInfo = addon.tooltip = lambda text, **k: said.append(text)
-windows[0].QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (rng.choice(a[3]) if a[3] else "", rng.random() < 0.9))
+windows[0].pick = lambda *a, **k: (rng.choice(a[3]) if a[3] else "", rng.random() < 0.9)
 Key, Left, NoMod = Q.Qt.Key, Q.Qt.MouseButton.LeftButton, Q.Qt.KeyboardModifier.NoModifier
 KEYS = [Key.Key_Backspace, Key.Key_Delete, Key.Key_Tab, Key.Key_Backtab, Key.Key_Return, Key.Key_Up, Key.Key_Down, Key.Key_Left,
         Key.Key_Home, Key.Key_PageUp, Key.Key_PageDown, Key.Key_Space]

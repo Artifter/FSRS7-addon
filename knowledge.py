@@ -38,7 +38,7 @@ def progress(col, cfg, report=None, now=None):
     days = days_before(min((h["revs"][0][0] for h, _ in cards), default=now * 1000) / 1000, cutoff)
     ends = [cutoff - d * DAY for d in days[:-1]] + [now]
     known, studied, every = [0.0] * len(ends), [0] * len(ends), math.ceil(len(cards) / MAX_CARDS)
-    spans, new, total = {n: [0, 0.0, 0, 0.0] for n in SPANS}, 0, 0.0
+    spans, new, unseen, total = {n: [0, 0.0, 0, 0.0] for n in SPANS}, 0, 0, 0.0
     for n, (h, w) in enumerate(cards):
         if report and n % 200 == 0:
             report(n, len(cards))
@@ -54,6 +54,7 @@ def progress(col, cfg, report=None, now=None):
                     at += 1
             if state is None:
                 new += h["complete"] and ago < 1
+                unseen += not h["complete"] and ago < 1
                 state = history.replay(fsrs7, w, dict(h, revs=h["revs"][:1]))
             else:
                 if ago < SPANS[-1]:
@@ -75,4 +76,4 @@ def progress(col, cfg, report=None, now=None):
     return SimpleNamespace(
         answers={span: (n, p / n, right / n, math.sqrt(var) / n) if n else (0, None, None, None)
                  for span, (n, p, right, var) in spans.items()},
-        new=new, cards=len(cards), known=total, days=days, known_then=known, cards_then=studied, sampled=every > 1)
+        new=new, unseen=unseen, cards=len(cards), known=total, days=days, known_then=known, cards_then=studied, sampled=every > 1)

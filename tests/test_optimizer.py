@@ -358,6 +358,74 @@ check(again.same and again.params == alone and again.before == again.after and n
 worse = train("Main", decks=[{"deck": "Main", "params": both.params}])
 check(abs(worse.before - optimizer.evaluate(both.params, optimizer.build_dataset(good))) < 1e-12, "compared with the deck's own parameters, not the shared ones")
 
+# long intervals that no reviews back up: under 1,000 reviews the default parameters, above that a question
+long_ones = [*W[:2], W[2] * 3, *W[3:]]
+at85 = ops.settings_for(dict(ops.DEFAULT_CONFIG, retention=0.85), "")
+usual, far = training.first_good(W, at85), training.first_good(long_ones, at85)
+check(1.5 * usual < far, usual, far)
+
+
+def waits(n, days, then=3, first=3):
+    return [[(0, first), (int(days * training.DAY), then)]] * n
+
+
+def backed(cards, params=long_ones, s=at85):
+    return training.tried(params, cards, s)
+
+
+check(backed([]) == backed(waits(500, 10)) == (False, 0) == backed(waits(500, far, first=1)) == backed(waits(500, far, first=4)), "nobody waited long after a first Good")
+check(backed(waits(19, far / 2 + 1) + waits(90, far / 2 - 1)) == (False, 19) and backed(waits(20, far / 2 + 1)) == (True, 20), "20 did")
+check(backed(waits(19, 2, 1) + waits(900, 0.01, 1)) == (False, 0) and backed(waits(20, 2, 1)) == (True, 0) and backed(waits(12, 2, 1) + waits(8, far)) == (True, 8), "or were forgotten, but not within minutes")
+check(backed([], W)[0] and backed([], [*W[:2], W[2] * 1.05, *W[3:]])[0], "usual intervals need nothing")
+check(backed([], s=types.SimpleNamespace(retention=0.85, max_interval=int(usual)))[0] and backed([], s=types.SimpleNamespace(retention=0.99, max_interval=36500))[0], "nor short ones")
+hard = [W[0], W[2] * 3, *W[2:]]
+check(training.first_good(hard, at85) == fsrs7.interval(hard, fsrs7.init_state(hard, 2), 0.85) > usual, "a long Hard makes Good as long, as in the script")
+days = f"{far:,.0f} days"
+for cards, text in (([], "None of these cards has"), (waits(1, far), "Only 1 of these cards has"), (waits(2, far), "Only 2 of these cards have")):
+    check(training.guess(long_ones, cards, at85) == f"New cards you answer Good would come back after {days}. {text} waited even half that long after a first Good, so this is a guess.")
+
+real_optimize = optimizer.optimize
+near = [*W[:4], W[4] * 0.99, *W[5:]]
+
+
+def outcome(result, cards_in, start=W, deck=None, **settings):
+    """train() when the training itself gives `result`"""
+    optimizer.optimize = lambda data, start, **k: (result, optimizer.evaluate(start, data), optimizer.evaluate(result, data), optimizer.evaluate(result, data) < optimizer.evaluate(start, data))
+    training.ops.training_histories, kept = lambda *a: cards_in, training.ops.training_histories
+    try:
+        return train(deck, params=start, retention=0.85, **settings)
+    finally:
+        optimizer.optimize, training.ops.training_histories = real_optimize, kept
+
+
+def people(cards, then, wait=3):
+    """Every card: Good, then after a few days `then`, then Good again and again within the day."""
+    return {c: {"revs": [(c, 3), (c + int(wait * training.DAY), then), *[(c + int((wait + 1 + k) * training.DAY), 3) for k in range(8)]], "complete": True} for c in range(cards)}
+
+
+few, many = people(60, 3), people(200, 3)  # 540 and 1,800 reviews
+r = outcome(long_ones, few)
+check(r.params == W and r.same and not training.question(r) and training.up_to_date(r) ==
+      f"Nothing was changed. Optimized on {r.used}. {training.guess(long_ones, [], at85)} With so few reviews, the default parameters are used instead: they give {usual:.0f} days.", training.up_to_date(r))
+r = outcome(long_ones, few, start=long_ones)
+check(r.params == W and not r.same and not training.question(r) and "the default parameters are used instead" in r.instead, "long ones from before go too")
+better, worse = sorted(([*W[:2], W[2] * k, *W[3:]] for k in (0.9, 1.1)), key=lambda w: optimizer.evaluate(w, optimizer.build_dataset(few)))
+r = outcome(long_ones, few, start=better)
+check(r.params == better and r.same and "your current parameters are used instead" in r.instead and not training.question(r), "current ones that fit better than the default ones stay")
+r = outcome(long_ones, few, start=worse)
+check(r.params == W and not r.same and r.after < r.before and "the default" in r.instead)
+r = outcome(long_ones, few, deck="Main", decks=[{"deck": "Main", "params": long_ones}])
+check(r.params == W and r.instead)
+r = outcome(long_ones, people(60, 1))
+check(r.params == long_ones and not r.instead and not r.doubt, "many forgotten: these long ones are not a guess")
+r = outcome(long_ones, many)
+check(r.params == long_ones and not r.instead and f"after {days} instead of {usual:.0f} days." in r.doubt and r.doubt in training.question(r) and training.question(r).endswith("Use the new ones anyway?" if r.better else "deleted cards."), training.question(r))
+r = outcome(long_ones, many, start=[*W[:2], W[2] * 2.9, *W[3:]])
+check(not r.doubt, "it asks once, not every month")
+r = outcome(near, few)
+check(r.params == near and not r.instead and not r.doubt)
+check(1000 > len(few) * 9 and len(many) * 9 > 1000)
+
 # the search in Deck Options picks the cards, as in Anki
 conf = col.decks.get_config(1)
 for search in ("-deck:Old", "-tag:crammed", "  deck:Main -is:suspended "):
@@ -365,7 +433,7 @@ for search in ("-deck:Old", "-tag:crammed", "  deck:Main -is:suspended "):
     r = train()
     check(r.params == alone and r.used.startswith(f"{n['good']:,} reviews of 130 cards (") and r.used.endswith("; cards picked by the search in Deck Options)"), search, r.used)
 fails("Only 0 usable reviews; at least 400 are needed. The search below the FSRS parameters in Deck Options picks the cards", "Old", decks=[{"deck": "Old"}])
-for search in ("(", "rated:x", '"', "deck:Main and"):
+for search in ("(", "rated:x", '"', "deck:Main and", "re:[a"):
     col.decks.update_config(dict(conf, weightSearch=search))
     fails("has a mistake")
     fails("preset “Default”")

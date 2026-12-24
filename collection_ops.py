@@ -22,7 +22,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from anki.errors import SearchError
+from anki.errors import InvalidInput, SearchError
 
 from . import fsrs7, history, log_snapshot, optimizer, settings_record
 
@@ -35,7 +35,7 @@ CD_KEYS = ("s7", "f7", "d7", "t7")
 SCHEMA_VERSION = 8
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
-SCRIPT_VERSION = 5
+SCRIPT_VERSION = 6
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_SUSPENDED = -1
@@ -297,14 +297,18 @@ def link_decks(col, cfg):
     by name, the only thing Anki gives it. True if `cfg` changed."""
     names = {d.id: d.name for d in col.decks.all_names_and_ids()}
     ids = {name: did for did, name in names.items()}
+    held = {r.get("id") for r in cfg.get("decks", [])}
     rules, changed = [], False
     for r in cfg.get("decks", []):
         r = dict(r)
         if r.get("id") in names:
             if r["deck"] != names[r["id"]]:
                 r["deck"], changed = names[r["id"]], True
-        elif r["deck"] in ids and r.get("id") != ids[r["deck"]]:
-            r["id"], changed = ids[r["deck"]], True
+        elif r["deck"] in ids:
+            changed = True
+            if ids[r["deck"]] in held:  # of a deleted deck, whose name another listed deck has now
+                continue
+            r["id"] = ids[r["deck"]]
         rules.append(r)
     if changed:
         cfg["decks"] = rules
@@ -422,14 +426,30 @@ def _ignore_before(col, where=""):
     return {cid: dates[did] for cid, did in col.db.all(f"select id, {home} from cards {where}") if did in dates}
 
 
+def _start_share(col, where=""):
+    """{card id: what Anki multiplies the first known interval with to get a stability} for
+    presets whose "Historical retention" isn't 90%: with 80% an interval was too long for 90%."""
+    from .comparison import fill_6  # (imports this module)
+    home, share = "(case when odid then odid else did end)", {}
+    for did in col.db.list(f"select distinct {home} from cards {where}"):
+        anki = anki_options(col, did)
+        if abs(anki.sm2_retention - 0.9) > 1e-4:
+            power = -1 / fill_6(anki.params)[20]
+            share[did] = (0.9 ** power - 1) / (anki.sm2_retention ** power - 1)
+    if not share:
+        return {}
+    return {cid: share[did] for cid, did in col.db.all(f"select id, {home} from cards {where}") if did in share}
+
+
 def read_histories(col, cid=None):
     """The histories of all cards, or of one. Anki keeps the log entries of deleted cards;
     they don't count."""
+    one = "" if cid is None else f"where id = {int(cid)}"
     rows = col.db.all(
         "select cid, id, ease, type, ivl, lastIvl, factor from revlog "
-        f"where cid in (select id from cards{'' if cid is None else f' where id = {int(cid)}'}) order by cid, id"
+        f"where cid in (select id from cards{one and ' ' + one}) order by cid, id"
     )
-    return history.card_histories(rows, _ignore_before(col, '' if cid is None else f'where id = {int(cid)}'))
+    return history.card_histories(rows, _ignore_before(col, one), _start_share(col, one))
 
 
 def _training_decks(col, cfg, deck):
@@ -467,7 +487,7 @@ def training_histories(col, cfg, deck=None):
     for search, (decks, preset) in training_searches(col, cfg, deck).items():
         try:
             found = set(col.find_cards(search or "-is:suspended"))
-        except SearchError as e:
+        except (SearchError, InvalidInput) as e:
             raise ValueError(f"The search below the FSRS parameters in Deck Options (preset “{preset}”) has a mistake, "
                              f"so the cards to learn from can't be found: {search}\n\n{e}") from e
         cards.update(cid for cid, did in home if did in decks and cid in found)
@@ -491,20 +511,28 @@ def fuzz_days(ivl, seed):
 # ---------------------------------------------------------------- rebuild
 
 def _store_state(card, st, last_ms):
-    """Put an FSRS-7 state into the card's customData: "same", "changed" or "full"
-    (no room for it)."""
+    """Put an FSRS-7 state into the card's customData, with fewer digits if needed (like
+    the script): "same" or "changed". No room for it: "full", or "dropped" if there was an
+    older state, which would be wrong from now on."""
     data = _load_cd(card)
-    data.update({
-        "s7": float(f"{st[0]:.5g}"), "f7": float(f"{st[1]:.5g}"),
-        "d7": float(f"{st[2]:.5g}"), "t7": last_ms // 1000,
-    })
-    encoded = _dump_cd(data)
-    if len(encoded.encode()) > 100:  # Anki's customData limit
-        return "full"
+    data.update(s7=st[0], f7=st[1], d7=st[2], t7=last_ms // 1000)
+    encoded = fitting(data)
+    if encoded is None:
+        return "dropped" if strip_card_keys(card) else "full"
     if encoded == card.custom_data:
         return "same"
     card.custom_data = encoded
     return "changed"
+
+
+def fitting(data):
+    """customData with an FSRS-7 state as text, with as many digits as Anki's limit of
+    100 bytes leaves room for. None: with no digits at all."""
+    for digits in (5, 4, 3):
+        encoded = _dump_cd(dict(data, **{k: float(f"{data[k]:.{digits}g}") for k in ("s7", "f7", "d7")}))
+        if len(encoded.encode()) <= 100:
+            return encoded
+    return None
 
 
 def in_deck(name, within):
@@ -513,9 +541,10 @@ def in_deck(name, within):
 
 
 def dates_set_by_hand(col):
-    """Cards whose date was set by hand after their last answer."""
-    return set(col.db.list(
-        "select cid from revlog group by cid having max(id) = max(case when type = 4 then id end)"))
+    """Cards whose date was set by hand after their last answer. (An answer in a filtered
+    deck that doesn't reschedule leaves the date alone.)"""
+    return set(col.db.list("select cid from revlog where not (type = 3 and factor = 0) "
+                           "group by cid having max(id) = max(case when type = 4 then id end)"))
 
 
 def fsrs7_date(cfg, deck, cid, st, last_ms, today, cutoff_ms):
@@ -605,10 +634,10 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None,
             continue
         st, last = history.replay(fsrs7, deck.params, h), h["revs"][-1][0]
         stored = _store_state(card, st, last)
-        if stored == "changed":
+        if stored in ("changed", "dropped"):
             changed[cid] = card
-            out.count += 1
-        out.skipped += stored == "full"
+        out.count += stored == "changed"
+        out.skipped += stored in ("full", "dropped")
         if not reschedule or card.type != TYPE_REVIEW or card.queue == QUEUE_SUSPENDED:
             continue
         field = "odue" if card.odid else "due"  # in a filtered deck: the date to return to
@@ -648,15 +677,16 @@ def check_collection(col, progress=None):
     them), early (reviews due before FSRS-7 would show them), retention, anki_retention}."""
     cfg, now = get_config(col), time.time()
     today, cutoff = col.sched.today, col.sched.day_cutoff
-    out = SimpleNamespace(problems=[], cards=0, wrong=0, missing=0, decks={}, enabled=cfg["enabled"])
+    on = cfg["enabled"] and (installed_in_collection(col) or col.get_config(CONFIG_KEY, None) is not None)  # (or never switched on)
+    out = SimpleNamespace(problems=[], cards=0, wrong=0, missing=0, decks={}, enabled=on)
     problem = validate(cfg)
     if problem:
         out.problems.append(f"The settings can't be used: {problem}")
         return out
-    if cfg["enabled"] and build_block(cfg) not in (col.get_config(SCRIPT_KEY, "") or ""):
+    if on and build_block(cfg) not in (col.get_config(SCRIPT_KEY, "") or ""):
         out.problems.append("The scheduler in your collection doesn't match the settings. "
                             "Open Settings and save them again.")
-    if other_scheduling_code(col):
+    if on and other_scheduling_code(col):
         out.problems.append("Other code in the custom scheduling field overrides FSRS-7's intervals.")
     names = {d.id: d.name for d in col.decks.all_names_and_ids()}
     hists, anki_retention = read_histories(col), {}
@@ -690,7 +720,8 @@ def check_collection(col, progress=None):
         d.reviews += review
         d.recall += fsrs7.retrievability(deck.params, max(0.0, (now - last) / 86400), found[0] if found else st)
         shortest = min(fuzz_range(ivl)[0], deck.max_interval)
-        d.early += review and today - max(0, int((cutoff - last) // 86400)) + shortest > today
+        # (in a filtered deck `due` is only the place in it)
+        d.early += review and not card.odid and today - max(0, int((cutoff - last) // 86400)) + shortest > today
     return out
 
 
@@ -701,7 +732,7 @@ def check_collection(col, progress=None):
 # customData keys and make no undo entry: the states are derived data.
 
 def _histories_for(col, cids):
-    rows, ignore = [], {}
+    rows, ignore, share = [], {}, {}
     cids = list(cids)
     for i in range(0, len(cids), 500):
         chunk = ",".join(str(int(c)) for c in cids[i:i + 500])
@@ -709,7 +740,8 @@ def _histories_for(col, cids):
             "select cid, id, ease, type, ivl, lastIvl, factor from revlog "
             f"where cid in ({chunk}) order by cid, id")
         ignore.update(_ignore_before(col, f"where id in ({chunk})"))
-    return history.card_histories(rows, ignore)
+        share.update(_start_share(col, f"where id in ({chunk})"))
+    return history.card_histories(rows, ignore, share)
 
 
 # Review log rows that are answers, as Anki's FSRS counts them: not Manual /
@@ -740,6 +772,39 @@ def stale_state_cids(col):
         if t7 is not None and answered is not None and not -2 <= answered / 1000 - t7 <= STALE_SLACK_SECS:
             out.append(cid)
     return out
+
+
+def missed_answers(col, cids):
+    """Those of `cids` whose FSRS-7 state is from before their last answer or a reset, however
+    short: the scheduling script doesn't run for Anki's "Grade Now", for example. (A state's
+    time is when the card was shown for that answer, so later than the answer before.)"""
+    these, latest, reset = ",".join(str(int(c)) for c in cids), {}, {}
+    for cid, rid, kind in col.db.all(
+            f"select cid, id, type from revlog where cid in ({these}) and ({ANSWERED} or (type = 4 and factor = 0)) order by id"):
+        if kind == 4:
+            reset[cid] = rid / 1000
+        latest[cid] = (latest.get(cid, (0, 0))[1], rid / 1000)
+    out = set()
+    for cid, data in col.db.all(f"select id, data from cards where id in ({these}) and data like '%s7%'"):
+        t7 = _t7_from_row(data)
+        if t7 is not None and max(latest.get(cid, (0, 0))[0], reset.get(cid, 0)) > t7 - 2:
+            out.add(cid)
+    return out
+
+
+def catch_up(col, cfg, since):
+    """Right after an operation: the FSRS-7 states of cards that were answered or reset in it
+    without the scheduling script. Becomes part of the operation's own undo step.
+    `since`: newest log entry before it. Returns whether cards were changed."""
+    missed = missed_answers(col, col.db.list("select distinct cid from revlog where id > ?", since))
+    cards = cards_with_wrong_state(col, cfg, missed) if missed else []
+    step = col.undo_status()
+    if not cards or not step.undo:
+        save_derived(col, cards)
+    else:
+        col.update_cards(cards)
+        col.merge_undo_entries(step.last_step)
+    return bool(cards)
 
 
 def _is_stale(col, cid, t7):
@@ -800,7 +865,7 @@ def cards_with_wrong_state(col, cfg, cids):
         if not deck.covered:
             continue
         st, last = history.replay(fsrs7, deck.params, h), h["revs"][-1][0]
-        if not _nearly(card_state(card), st, last) and _store_state(card, st, last) == "changed":
+        if not _nearly(card_state(card), st, last) and _store_state(card, st, last) in ("changed", "dropped"):
             out.append(card)
     return out
 
@@ -823,7 +888,7 @@ def params_in_use(col, cfg):
         "select id, (case when odid then odid else did end) from cards where type != 0")}
 
 
-def cards_to_repair(col, snapshot, thorough=False, skip=()):
+def cards_to_repair(col, cfg, snapshot, thorough=False, skip=()):
     """(cards whose FSRS-7 state must be compared with their history, new snapshot).
 
     `snapshot`: log_snapshot.Snapshot from last time, or None the first time (then
@@ -831,9 +896,10 @@ def cards_to_repair(col, snapshot, thorough=False, skip=()):
     `thorough`: also cards that were answered or came in by sync since then. Usually
     their states are right, but not if they were answered where the script didn't
     run, on two devices before a sync, or with parameters that have changed since.
+    Otherwise only those that clearly have a state from before their last answer.
     `skip`: cards that couldn't get a state before."""
     cids = set(missing_state_cids(col)) - set(skip)
-    ignore, params = ignore_dates(col), params_in_use(col, get_config(col))
+    ignore, params = ignore_dates(col), params_in_use(col, cfg)
     usn, scm = col.db.first("select usn, scm from col")
     if snapshot is None or snapshot.params is None:
         new = log_snapshot.take(col.db)
@@ -859,6 +925,8 @@ def cards_to_repair(col, snapshot, thorough=False, skip=()):
             else:
                 cids.update(col.db.list("select id from cards where usn >= ? and type != 0", since))
             new.answered, new.sync = set(), [usn, scm]
+        else:
+            cids |= new.arrived | missed_answers(col, new.answered)
     new.ignore, new.params = ignore, params
     return sorted(cids), new
 

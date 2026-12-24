@@ -67,17 +67,19 @@ def _logged_difficulty(factor):
     return min(max((factor / 1000 - 0.1) * 9 + 1, 1.0), 10.0) if 0 < factor <= 1100 else 5.0
 
 
-def card_histories(rows, ignore_before=None):
+def card_histories(rows, ignore_before=None, start_share=None):
     """rows: (cid, id_ms, ease, type, ivl, lastIvl, factor) ordered by cid, id.
     ignore_before: {cid: ms} for cards in presets with "Ignore cards reviewed before".
+    start_share: {cid: share} for cards in presets whose "Historical retention" isn't 90%.
 
     Returns {cid: {"revs": [(id_ms, rating)], "complete": bool, "start_ivl": days,
-    "start_d": difficulty, "start_ease": ease column / 1000}}.
-    For an incomplete history the first review is turned into a starting state
-    with 90% stability equal to the interval it set (like Anki's SM-2 conversion).
+    "start_s90": days, "start_d": difficulty, "start_ease": ease column / 1000}}.
+    For an incomplete history the first review is turned into a starting state with
+    90% stability equal to the interval it set, or to a share of it where that led to
+    another retention (Anki's SM-2 conversion).
     Only complete histories are used for training.
     """
-    ignore_before = ignore_before or {}
+    ignore_before, start_share = ignore_before or {}, start_share or {}
     per_card = {}
     for cid, rid, ease, rtype, ivl, _last_ivl, factor in rows:
         per_card.setdefault(cid, []).append((rid, ease, rtype, ivl, factor))
@@ -91,21 +93,22 @@ def card_histories(rows, ignore_before=None):
             "revs": [(e[0], e[1]) for e in graded],
             "complete": complete,
             "start_ivl": max(graded[0][3], 1) if not complete else None,
+            "start_s90": max(graded[0][3], 1) * start_share.get(cid, 1) if not complete else None,
             "start_d": _logged_difficulty(graded[0][4]) if not complete else None,
             "start_ease": (graded[0][4] or 2500) / 1000 if not complete else None,
         }
     return out
 
 
-_starts = {}  # (parameters, interval, difficulty) -> starting state; many cards share one
+_starts = {}  # (parameters, stability, difficulty) -> starting state; many cards share one
 
 
-def _start_state(fsrs7, w, ivl, d):
-    key = (tuple(w), ivl, d)
+def _start_state(fsrs7, w, s90, d):
+    key = (tuple(w), s90, d)
     if key not in _starts:
         if len(_starts) > 20000:
             _starts.clear()
-        _starts[key] = fsrs7.from_s90(w, ivl, d)
+        _starts[key] = fsrs7.from_s90(w, s90, d)
     return _starts[key]
 
 
@@ -115,7 +118,7 @@ def replay(fsrs7, w, hist):
     if hist["complete"]:
         st = fsrs7.init_state(w, revs[0][1])
     else:
-        st = _start_state(fsrs7, w, hist["start_ivl"], hist["start_d"])
+        st = _start_state(fsrs7, w, hist["start_s90"], hist["start_d"])
     last = revs[0][0]
     for rid, ease in revs[1:]:
         st = fsrs7.step(w, st, (rid - last) / MS_PER_DAY, ease)

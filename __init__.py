@@ -15,13 +15,14 @@ from aqt import dialogs, gui_hooks, mw, utils
 from aqt.operations import CollectionOp, QueryOp
 from aqt.qt import (
     QTimer,
-    QAction, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QLabel, QMenu, QVBoxLayout,
+    QAction, QCheckBox, QDialog, QDialogButtonBox, QLabel, QMenu, QVBoxLayout,
 )
 
 from . import collection_ops as ops
 from . import helper_compat, insights, log_snapshot, main_screen, names, optimizer, second_copy, settings_record, training
 from .insights_tab import CardInfo
 from .move_dialog import RescheduleDialog
+from .pick import pick
 from .progress_window import ProgressDialog
 from .settings_dialog import SettingsDialog
 
@@ -115,11 +116,10 @@ def apply_settings(cfg):
 def on_optimize():
     if blocked_by_newer_version():
         return
-    cfg = get_config()
+    cfg, first = get_config(), not ops.installed_in_collection(mw.col) and get_config()["enabled"]
     targets = training.targets(cfg)
-    target, ok = QInputDialog.getItem(
-        mw, names.ADAPT, "FSRS-7 learns from your past reviews how fast you forget.\n\nUse the reviews of:",
-        targets, 0, False)
+    target, ok = pick(
+        mw, names.ADAPT, "FSRS-7 learns from your past reviews how fast you forget.\n\nUse the reviews of:", targets)
     if not ok:
         return
     deck = None if target == targets[0] else target
@@ -132,7 +132,8 @@ def on_optimize():
         if res.same:
             showInfo(training.up_to_date(res))
             return
-        if not res.better and not askUser(training.use_anyway(res), defaultno=True):
+        question = training.question(res)
+        if question and not askUser(question, defaultno=True):
             return
         cfg2 = get_config()
         if deck is None:
@@ -143,9 +144,13 @@ def on_optimize():
                     r["params"] = res.params
         ops.save_settings(mw.col, cfg2)
         remember_settings()
-        showInfo(f"New FSRS-7 parameters saved for {target}, from {res.used}. Log loss {res.before:.4f} → {res.after:.4f}, "
-                 f"lower is better.\n\nYour next answers use them. Cards that are already scheduled keep their "
-                 f"dates. To move them too, use “{names.MOVE}”.")
+        showInfo(("This also switched FSRS-7 on.\n\n" if first else "") +
+                 (f"Optimized on {res.used}. {res.instead} They are saved for {target}." if res.instead else
+                  f"New FSRS-7 parameters saved for {target}, from {res.used}. Log loss {res.before:.4f} → {res.after:.4f}, "
+                  "lower is better.") +
+                 (f"\n\nYour next answers use them. Cards that are already scheduled keep their "
+                  f"dates. To move them too, use “{names.MOVE}”." if cfg2["enabled"] else
+                  "\n\nFSRS-7 is off. It uses them when you switch it on again."))
         run_upkeep(thorough=True)  # the cards' states follow the parameters
 
     def failed(err):
@@ -172,10 +177,14 @@ def blocked_while_off():
     return True
 
 
+def first_use():
+    return "" if ops.installed_in_collection(mw.col) else "This also switches FSRS-7 on.\n\n"
+
+
 def run_reschedule():
     if blocked_by_newer_version() or blocked_while_off():
         return
-    d = RescheduleDialog(mw, get_config(), SYNC_FIRST)
+    d = RescheduleDialog(mw, get_config(), first_use() + SYNC_FIRST)
     choice = d.choice() if d.exec() else None
     d.deleteLater()
     if choice:
@@ -186,7 +195,7 @@ def run_reschedule():
 def run_rebuild():
     if not blocked_by_newer_version() and not blocked_while_off() and askUser(
             "Calculate what FSRS-7 knows about every card again from your review history?\n\nThis is only needed "
-            f"if “{names.CHECK}” finds a problem. Due dates don't change. Edit › Undo reverts it.\n\n" + SYNC_FIRST):
+            f"if “{names.CHECK}” finds a problem. Due dates don't change. Edit › Undo reverts it.\n\n" + first_use() + SYNC_FIRST):
         rebuild()
 
 
@@ -232,6 +241,8 @@ def rebuild(reschedule=False, keep_manual=False, within=None):
 def check_report(out):
     """What ops.check_collection found, in words."""
     lines = []
+    if not out.enabled:
+        out.missing = out.wrong = 0  # FSRS-7 looks at every card when it is switched on
     if out.missing:
         out.problems.append(f"{out.missing:,} cards have no FSRS-7 state yet.")
     if out.wrong:
@@ -245,15 +256,16 @@ def check_report(out):
     if not out.enabled:
         lines += ["", "FSRS-7 is off: Anki schedules your cards."]
     lines += ["", "DUE NOW"] + ([] if out.decks else ["Nothing."])
+    percent = lambda x: f"{x * 100:.3g}%"  # noqa: E731  (half percents can be set)
     early = 0
     for name, d in sorted(out.decks.items()):
         n = d.learning + d.reviews
         early += d.early
         lines.append(f"{name}: {d.reviews:,} reviews, {d.learning:,} learning. You would remember about "
-                     f"{d.recall / n:.0%} of them now (your target: {d.retention:.0%}).")
+                     f"{d.recall / n:.0%} of them now (your target: {percent(d.retention)}).")
         if d.anki_retention and abs(d.anki_retention - d.retention) > 0.001:
-            lines.append(f"    Deck Options say {d.anki_retention:.0%} desired retention, but FSRS-7 uses the "
-                         f"{d.retention:.0%} from the add-on's settings.")
+            lines.append(f"    Deck Options say {percent(d.anki_retention)} desired retention, but FSRS-7 uses the "
+                         f"{percent(d.retention)} from the add-on's settings.")
     if out.decks:
         lines += ["", "Learning cards are cards you studied a short while ago. FSRS-7 brings them back after "
                   "minutes or hours, also at night. They wait if you leave them.",
@@ -279,7 +291,7 @@ def run_check():
 
 
 def run_progress():
-    d = ProgressDialog(mw, get_config())
+    d = ProgressDialog(mw, dict(get_config(), enabled=is_on()))
     d.exec()
     d.deleteLater()
 
@@ -372,10 +384,11 @@ def wrap_toggle_enabled():
 
     def toggle(module, enable=None):
         disabling = enable is False or (enable is None and mgr.addon_meta(module).enabled)
-        if module == addon_id() and disabling and _has_traces():
+        if module == addon_id() and disabling and mw.col is not None and ops.installed_in_collection(mw.col):
             if askUser("Disabling FSRS-7 Sync doesn't stop FSRS-7: its scheduler lives in your "
                        "collection and runs on every device.\n\nSwitch FSRS-7 off now too? "
                        f"(Everything is kept. To take it out, use Tools › FSRS-7 Sync › “{names.REMOVE}”.)"):
+                prepare_change()
                 ops.pause(mw.col)
                 remember_settings()
         return original(module, enable)
@@ -484,7 +497,8 @@ _upkeep = {}
 def reset_upkeep():
     """Forget what belongs to the profile that was open before."""
     _upkeep.clear()
-    _upkeep.update(running=False, again=None, skip=set(), snapshot=None, last_quick=0)
+    _upkeep.update(running=False, again=None, skip=set(), snapshot=None, last_quick=0,
+                   newest=mw.col.db.scalar("select max(id) from revlog") or 0 if mw.col else 0)
 
 
 reset_upkeep()
@@ -519,8 +533,7 @@ def run_upkeep(thorough=False):
     if _upkeep["running"]:
         _upkeep["again"] = thorough or bool(_upkeep["again"])
         return
-    cfg = get_config()
-    if not cfg.get("enabled") or not ops.installed_in_collection(col) or ops.newer_elsewhere(col):
+    if ops.active_settings(col) is None or ops.newer_elsewhere(col):
         return
     path, skip, last = _snapshot_path(), set(_upkeep["skip"]), _upkeep["snapshot"]
 
@@ -534,8 +547,10 @@ def run_upkeep(thorough=False):
         return new
 
     def detect(col):
-        old = last or log_snapshot.Snapshot.load(path)
-        looked_at, new = ops.cards_to_repair(col, old, thorough, skip)
+        old, cfg = last or log_snapshot.Snapshot.load(path), ops.active_settings(col)
+        if cfg is None:  # (looked up here: this may have waited behind something that changed the settings)
+            return [], set(), old, old
+        looked_at, new = ops.cards_to_repair(col, cfg, old, thorough, skip)
         wrong = [c.id for c in ops.cards_with_wrong_state(col, cfg, looked_at)]
         # nothing to give these: no history, or a deck FSRS-7 isn't used for
         idle = set(looked_at) & set(ops.missing_state_cids(col)) - set(wrong)
@@ -561,7 +576,8 @@ def run_upkeep(thorough=False):
             return
 
         def write(col):
-            out = ops.restore_states(col, cfg, wrong)
+            cfg = ops.active_settings(col)  # None: switched off or removed meanwhile
+            out = ops.restore_states(col, cfg, wrong if cfg else [])
             remember(new, old)
             return out
 
@@ -586,6 +602,26 @@ def on_state_change(new_state, old_state):
         QTimer.singleShot(300, run_upkeep)
 
 
+def refresh_reviewer(cards_changed=False):
+    """Anki's review screen keeps the scheduling script it was opened with, and what the script
+    made of the card it shows: open it again if that's no longer right."""
+    if mw.state != "review":
+        return
+    script = mw.col.get_config(ops.SCRIPT_KEY, None)
+    if cards_changed or getattr(mw.reviewer, "_state_mutation_js", script) != script:
+        mw.moveToState("review")
+
+
+def catch_up():
+    """Answers and resets outside the review screen, like Anki's "Grade Now"."""
+    before = _upkeep["newest"]
+    newest = _upkeep["newest"] = mw.col.db.scalar("select max(id) from revlog") or 0
+    if newest <= before or not may_write() or not is_on() or ops.newer_elsewhere(mw.col):
+        return
+    if ops.catch_up(mw.col, get_config(), before):
+        refresh_reviewer(cards_changed=True)
+
+
 def follow_deck_names():
     """Deck rules keep working after their deck is renamed or moved. Becomes part
     of the rename's own undo step."""
@@ -604,6 +640,10 @@ def follow_deck_names():
 def on_operation(changes, handler):
     if changes.deck:
         follow_deck_names()
+    if changes.card:
+        catch_up()
+    if changes.deck or changes.config:
+        refresh_reviewer()
 
 
 # ---------------------------------------------------------------- did FSRS-7 schedule it?
@@ -684,7 +724,7 @@ _session = {}
 
 def reset_session():
     _session.clear()
-    _session.update(synced=False, syncing=False, sync_failed=False, settled=False, warned=False, sent=False,
+    _session.update(synced=False, syncing=False, sync_failed=False, settled=False, in_step=False, warned=False, sent=False,
                     mod=mw.col.db.scalar("select mod from col") if mw.col else None)
 
 
@@ -702,7 +742,8 @@ def _record_path():
 
 
 def remember_settings():
-    """Keep this computer's copy in step after a change made here."""
+    """After a change made here: keep this computer's copy and an open review screen in step."""
+    refresh_reviewer()
     cfg = mw.col.get_config(ops.CONFIG_KEY, None)
     if cfg and _installed():
         try:
@@ -739,6 +780,10 @@ def check_settings():
     mine, theirs = settings_record.load(_record_path()), col.get_config(ops.CONFIG_KEY, None)
     if mine is None or ops.from_newer_version(mine):
         return None
+    if not mw.pm.sync_auth():  # then no sync did it, but a restored collection or a new profile
+        if theirs is None:
+            settings_record.save(_record_path(), {})
+        return None
     how = settings_record.compare(mine, theirs)
     if how == "older":
         ops.restore_settings(col, mine)
@@ -770,6 +815,7 @@ def prepare_change():
     if not _session["settled"] and not ops.newer_elsewhere(mw.col):
         text = check_settings()
         remember_settings()
+        _session["in_step"] = True
         if text:
             showInfo(text)
 
@@ -836,6 +882,7 @@ def on_sync_did_finish():
 
 def after_sync():
     settle_settings()
+    refresh_reviewer()
     run_upkeep(thorough=True)
 
 
@@ -873,8 +920,32 @@ def on_profile_open():
     QTimer.singleShot(3000, lambda: run_upkeep(thorough=True))
 
 
+def watch_package_import():
+    """A backup or another .colpkg takes the place of the whole collection: its settings count then,
+    although this computer's copy is newer."""
+    import aqt.import_export.importing as importing
+
+    original = getattr(importing, "import_collection_package_op", None)
+    if original is None:
+        return
+
+    def import_collection_package_op(mw_, path, success):
+        def replaced():
+            if _installed():
+                settings_record.save(_record_path(), {})
+            success()  # opens the collection; for a backup also the profile, see on_profile_open
+            if mw.col is not None and not mw.restoring_backup:
+                reset_upkeep()
+                reset_session()
+                settle_settings()
+                run_upkeep(thorough=True)
+        return original(mw_, path, replaced)
+
+    importing.import_collection_package_op = import_collection_package_op
+
+
 def on_undo(changes):
-    if _session["settled"]:
+    if _session["settled"] or _session["in_step"]:
         remember_settings()  # undoing "Switch off" or "Remove" is a change made here too
         refresh_main_screen()
 
@@ -931,6 +1002,7 @@ def setup_menu():
 setup_menu()
 wrap_toggle_enabled()
 watch_sync_errors()
+watch_package_import()
 reset_session()
 gui_hooks.profile_did_open.append(on_profile_open)
 gui_hooks.sync_will_start.append(on_sync_will_start)

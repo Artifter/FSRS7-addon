@@ -154,7 +154,7 @@ def on_reviews(col, cfg, progress=None, seed=1):
     reviews, loss_6, loss_7: how many those are, and the log loss;
     due_6, due_7: cards that will have come due by day 0 (today) to 30;
     retention_6, retention_7: the desired retention of those cards on average;
-    default_6: how many of the cards use FSRS-6's default parameters;
+    default_6, default_7: how many of the cards use the default parameters;
     decks: how many decks the cards are in; expected: see expected()."""
     cutoff, options, names = col.sched.day_cutoff, {}, {d.id: d.name for d in col.decks.all_names_and_ids()}
     hists = ops.read_histories(col)
@@ -166,7 +166,7 @@ def on_reviews(col, cfg, progress=None, seed=1):
         cards = random.Random(seed).sample(cards, MAX_CARDS)
     times, percents = [{} for _ in range(FIRST + 1)], ({}, {})
     due_6, due_7, wanted = [0] * 31, [0] * 31, []
-    out = SimpleNamespace(cards=total, reviews=0, loss_6=0.0, loss_7=0.0, default_6=0, sampled=total > MAX_CARDS,
+    out = SimpleNamespace(cards=total, reviews=0, loss_6=0.0, loss_7=0.0, default_6=0, default_7=0, sampled=total > MAX_CARDS,
                           decks=decks)
 
     def of_deck(did):
@@ -181,6 +181,7 @@ def on_reviews(col, cfg, progress=None, seed=1):
         w6, anki, deck = of_deck(did)
         w7, h = deck.params, hists[cid]
         out.default_6 += not anki.params
+        out.default_7 += deck.params == ops.DEFAULT_CONFIG["params"]
         ids, ratings = [r[0] for r in h["revs"]], [r[1] for r in h["revs"]]
         gaps = day_gaps(ids, cutoff)
         if h["complete"]:
@@ -219,6 +220,7 @@ def on_reviews(col, cfg, progress=None, seed=1):
                     due[day] += 1
     out.retention_6, out.retention_7 = (sum(x) / len(wanted) for x in zip(*wanted)) if wanted else (0, 0)
     scale = total / len(cards) if cards else 1
+    out.default_6, out.default_7 = round(out.default_6 * scale), round(out.default_7 * scale)
     for name, due in (("due_6", due_6), ("due_7", due_7)):
         setattr(out, name, [round(sum(due[:d + 1]) * scale) for d in range(31)])
     out.times, (out.said_6, out.said_7) = [joined(steps) for steps in times], map(said, percents)
