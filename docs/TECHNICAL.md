@@ -142,8 +142,25 @@ they are in the window and puts the result there, so it can be compared with FSR
 before **Save**; closing the window stops it. Both use `training.py`.
 
 It trains on the cards that will use the parameters: not on decks with their own or
-decks FSRS-7 isn't used for, not on suspended cards (as in Anki), and not on the
-reviews of deleted cards, which Anki keeps in its log.
+decks FSRS-7 isn't used for. Among those it takes the cards and reviews Anki's own
+optimizer takes:
+
+- Every preset has a search field in Deck Options, below the FSRS parameters. If it's empty,
+  as it normally is, all cards count that aren't suspended. If there is a search, it picks the
+  cards, suspended ones too if it finds them. A search with a mistake stops the training
+  with a message.
+- Cards in filtered decks count for their home deck.
+- "Ignore cards reviewed before" is that of the preset. Cramming isn't used, nor anything
+  before a card was reset or learned again, nor cards whose first answers are missing.
+
+There are three differences. A search can't add cards of decks that don't use the parameters.
+The reviews of deleted cards, which stay in Anki's log, are never used; Anki uses them if the
+search is exactly `deck:*`. Entries with a rating other than 1 to 4, from a damaged log, are
+skipped; Anki's optimizer stops with an error.
+
+It needs 400 reviews; Anki has no such limit. With fewer, new parameters usually predict
+reviews that weren't trained on worse than the default ones do, and the comparison after
+training can't show that, because it uses the same reviews.
 
 The number of reviews it shows leaves out the first answer of every card. Same-day reviews
 in it are those on the same Anki day as the answer before, not within 24 hours.
@@ -224,6 +241,7 @@ the last ten also need `aqt pyqt6 pyqt6-webengine` and
 
 ```
 python tests/test_math.py .            # model and optimizer against fsrs-rs
+python tests/test_optimizer.py .       # from the review log to new parameters, against Anki and fsrs-rs
 python tests/test_history.py .         # review-log rules
 python tests/test_log_snapshot.py .    # noticing edited histories
 node   tests/test_script.js .          # the scheduler script on its own

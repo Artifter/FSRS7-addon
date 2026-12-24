@@ -22,6 +22,8 @@ import re
 import time
 from types import SimpleNamespace
 
+from anki.errors import SearchError
+
 from . import fsrs7, history, log_snapshot, optimizer, settings_record
 
 ADDON_DIR = os.path.dirname(__file__)
@@ -430,10 +432,9 @@ def read_histories(col, cid=None):
     return history.card_histories(rows, _ignore_before(col, '' if cid is None else f'where id = {int(cid)}'))
 
 
-def training_histories(col, cfg, deck=None):
-    """The histories to fit parameters to: of the cards that will use them. `deck`:
-    the deck of a rule that gets its own parameters, or None for the shared ones.
-    Suspended cards are left out, as in Anki's own optimizer."""
+def _training_decks(col, cfg, deck):
+    """The decks whose cards will use the parameters. `deck`: that of a rule that gets
+    its own, or None for the shared ones."""
     wanted = set()
     for d in col.decks.all_names_and_ids():
         rule = deck_rule(cfg, d.name)
@@ -443,9 +444,33 @@ def training_histories(col, cfg, deck=None):
             use = settings_for(cfg, d.name).covered and "params" not in (rule or {})
         if use:
             wanted.add(d.id)
-    cards = {cid for cid, did in col.db.all(
-        "select id, (case when odid then odid else did end) from cards where queue != ?", QUEUE_SUSPENDED)
-        if did in wanted}
+    return wanted
+
+
+def training_searches(col, cfg, deck=None):
+    """{search: [deck ids, preset name]} for the cards to fit parameters to. Every preset
+    in Deck Options has a search for that, below the FSRS parameters. Anki's own optimizer
+    uses it, and without one all cards that aren't suspended."""
+    out = {}
+    for did in _training_decks(col, cfg, deck):
+        preset = preset_of(col, did)
+        search = (preset.get("weightSearch") or "").strip()
+        out.setdefault(search, [set(), preset["name"]])[0].add(did)
+    return out
+
+
+def training_histories(col, cfg, deck=None):
+    """The histories to fit parameters to: of the cards that will use them, those that
+    Anki's own optimizer would take."""
+    home = col.db.all("select id, (case when odid then odid else did end) from cards")
+    cards = set()
+    for search, (decks, preset) in training_searches(col, cfg, deck).items():
+        try:
+            found = set(col.find_cards(search or "-is:suspended"))
+        except SearchError as e:
+            raise ValueError(f"The search below the FSRS parameters in Deck Options (preset “{preset}”) has a mistake, "
+                             f"so the cards to learn from can't be found: {search}\n\n{e}") from e
+        cards.update(cid for cid, did in home if did in decks and cid in found)
     return {cid: h for cid, h in read_histories(col).items() if cid in cards}
 
 
@@ -688,8 +713,8 @@ def _histories_for(col, cids):
 
 
 # Review log rows that are answers, as Anki's FSRS counts them: not Manual /
-# Rescheduled entries (rating 0) and not cramming in filtered decks.
-ANSWERED = "ease > 0 and not (type = 3 and factor = 0)"
+# Rescheduled entries (rating 0), not damaged ratings and not cramming in filtered decks.
+ANSWERED = "ease between 1 and 4 and not (type = 3 and factor = 0)"
 # The scheduling script stamps t7 when the card is shown; it is answered later.
 STALE_SLACK_SECS = 3600
 

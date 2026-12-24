@@ -297,8 +297,8 @@ rng, cutoff = random.Random(4), col.sched.day_cutoff
 rollover = datetime.datetime.fromtimestamp(cutoff).hour
 
 
-def the_day(ms):
-    return (datetime.datetime.fromtimestamp(ms / 1000) - datetime.timedelta(hours=rollover)).date()
+def the_day(ms):  # Anki counts answers from the future as today's
+    return (datetime.datetime.fromtimestamp(min(ms / 1000, cutoff - 1)) - datetime.timedelta(hours=rollover)).date()
 
 
 for _ in range(60):
@@ -322,6 +322,11 @@ ops.save_settings(col, dict(ops.get_config(col), params=current))
 warned.clear()
 addon.on_optimize()  # this collection has a handful of reviews
 assert "usable reviews; at least 400 are needed" in warned[-1], warned
+own_search = col.decks.get_config(1)
+col.decks.update_config(dict(own_search, weightSearch="tag:x ("))
+addon.on_optimize()
+assert "(preset “Default”) has a mistake" in warned[-1] and "tag:x (" in warned[-1] and len(warned) == 2, warned
+col.decks.update_config(own_search)
 for change, first in (({}, "All decks"), ({"onlyListedDecks": True, "decks": [{"deck": "Default"}]}, "The decks listed in Settings"),
                       ({"decks": [{"deck": "Default", "params": current}]}, "All decks without their own parameters")):
     ops.save_settings(col, dict(ops.get_config(col), **change))
@@ -552,6 +557,12 @@ training.train = real_train
 panel.button.click()
 jobs.pop()()
 assert "at least 400 are needed" in panel.status.text() and d.save.isEnabled()
+own_search = col.decks.get_config(1)
+col.decks.update_config(dict(own_search, weightSearch="tag:x ("))
+panel.button.click()
+jobs.pop()()
+assert "has a mistake" in panel.status.text() and d.save.isEnabled() and not panel.running
+col.decks.update_config(own_search)
 d.params.setPlainText("1, 2")
 panel.button.click()
 assert "Please correct the settings first" in panel.status.text() and not jobs and not panel.running
