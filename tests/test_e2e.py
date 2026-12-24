@@ -732,6 +732,14 @@ check((col.db.all("select * from cards"), revlog(col), col.mod) == before, "look
 d, p = out.decks["Default"], out.decks["Part"]
 check((d.reviews, d.learning, d.early, d.retention, d.anki_retention) == (3, 0, 3, 0.9, 0.8), f"{d}")
 check((p.reviews, p.learning, p.early) == (0, 1, 0) and 0.7 < p.recall < 1 and 2.7 < d.recall < 3, f"{p} {d}")
+ahead = col.sched.get_or_create_filtered_deck(0)
+ahead.name = "Ahead"
+del ahead.config.search_terms[1:]
+ahead.config.search_terms[0].search, ahead.config.search_terms[0].limit = f"cid:{cids[3]},{cids[4]}", 9
+col.sched.add_or_update_filtered_deck(ahead)
+d = ops.check_collection(col).decks["Default"]
+check((d.reviews, d.early) == (5, 3), f"cards in a filtered deck can be studied, but their dates are not too early {d}")
+col.sched.empty_filtered_deck(col.decks.id("Ahead"))
 c = col.get_card(cids[4])
 c.custom_data = c.custom_data.replace('"s7":', '"s7":9')
 col.update_card(c)
@@ -792,6 +800,18 @@ for deck, most in ((did, 7), (sub, 7), (other, None)):
 col.decks.rename(did, "Finals")
 cfg = ops.get_config(col)
 check(ops.link_decks(col, cfg) and cfg["decks"][0]["deck"] == "Finals" and not ops.link_decks(col, cfg), "rename followed")
+# a listed deck gets the name of another listed one that was deleted: its own settings count
+for order in (1, -1):
+    kept, gone = col.decks.id("Japanese 2"), col.decks.id("Japanese")
+    two = dict(ops.DEFAULT_CONFIG, decks=[{"deck": "Japanese", "id": gone, "retention": 0.95}, {"deck": "Japanese 2", "id": kept, "retention": 0.8}][::order])
+    col.decks.remove([gone])
+    check(not ops.link_decks(col, two) and len(two["decks"]) == 2, "deleted: nothing yet")
+    col.decks.rename(col.decks.get(kept), "Japanese")
+    check(ops.link_decks(col, two) and two["decks"] == [{"deck": "Japanese", "id": kept, "retention": 0.8}] and not ops.validate(two) and not ops.link_decks(col, two), f"one rule {two}")
+    col.decks.remove([kept])
+    again = col.decks.id("Japanese")
+    check(ops.link_decks(col, two) and two["decks"][0]["id"] == again, "made again: its settings are back")
+    col.decks.remove([again])
 ops.save_settings(col, cfg)
 check(answer(col, add_card(col, sub, "renamed"), CardAnswer.EASY).ivl == 7, "limit applies after the rename")
 print("deck rules follow renames, per-deck maximum interval OK")

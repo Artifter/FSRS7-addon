@@ -92,7 +92,7 @@ def by_hand(col, cfg, now):
         n = len(found)
         answers[span] = (n, sum(p for p, _ in found) / n, sum(r > 1 for _, r in found) / n,
                          math.sqrt(sum(p * (1 - p) for p, _ in found)) / n) if n else (0, None, None, None)
-    new = sum(h["complete"] and h["revs"][0][0] / 1000 > cutoff - DAY for _, h in cards)
+    new = [sum(h["complete"] == whole and h["revs"][0][0] / 1000 > cutoff - DAY for _, h in cards) for whole in (True, False)]
 
     def at_end(day):
         at = now if day == 0 else cutoff - day * DAY
@@ -112,7 +112,7 @@ for round_ in range(12):
     r = knowledge.progress(col, cfg, now=now)
     check(state == (col.mod, col.undo_status().last_step, col.db.all("select * from cards")), "it only reads")
     cards, answers, new, at_end = by_hand(col, cfg, now)
-    check((r.cards, r.new) == (cards, new), f"cards, new: {(r.cards, r.new)} instead of {(cards, new)}")
+    check((r.cards, [r.new, r.unseen]) == (cards, new), f"cards, new: {(r.cards, r.new, r.unseen)} instead of {(cards, new)}")
     for span in answers:
         for what, a, b in zip(("answers", "expected", "remembered", "luck"), r.answers[span], answers[span]):
             near(a, b, f"round {round_}, {span} days, {what}")

@@ -298,7 +298,12 @@ addon.on_optimize()
 assert ops.get_config(col)["params"] == ops.DEFAULT_CONFIG["params"] and "so this is a guess. With so few reviews, the default parameters" in told[0], told
 addon.on_optimize()
 assert ops.get_config(col)["params"] == ops.DEFAULT_CONFIG["params"] and told[1].startswith("Nothing was changed."), told
-ops.save_settings(col, dict(ops.get_config(col), params=other))
+# optimized while FSRS-7 is off
+ops.save_settings(col, dict(ops.get_config(col), params=other, enabled=False))
+addon.on_optimize()
+assert ops.get_config(col)["params"] == ops.DEFAULT_CONFIG["params"] and not ops.installed_in_collection(col)
+assert told[2].endswith("FSRS-7 is off. It uses them when you switch it on again."), told
+ops.save_settings(col, dict(ops.get_config(col), params=other, enabled=True))
 training.optimizer.build_dataset = lambda h, max_reviews: [([3] * 1200,)]
 # the same parameters again: says so, asks and changes nothing
 told, addon.showInfo = [], lambda text, **k: told.append(text)
@@ -309,6 +314,11 @@ kept = col.get_config(ops.CONFIG_KEY)
 addon.on_optimize()
 assert "up to date" in told[-1] and col.get_config(ops.CONFIG_KEY) == kept, told
 training.optimizer = real_optimizer
+
+# half percents in the check
+half = types.SimpleNamespace(reviews=20, learning=0, early=0, recall=18.0, retention=0.875, anki_retention=0.88)
+text = addon.check_report(types.SimpleNamespace(problems=[], cards=30, wrong=0, missing=0, enabled=True, decks={"A": half}))
+assert "about 90% of them now (your target: 87.5%)" in text and "Deck Options say 88% desired retention, but FSRS-7 uses the 87.5% from" in text, text
 
 # how many of the reviews were on the same day: counted again by the date, with Anki's days
 rng, cutoff = random.Random(4), col.sched.day_cutoff
@@ -626,7 +636,7 @@ class LaterQuery(SyncQuery):
 
 charts.QueryOp = LaterQuery
 result = comparison.on_reviews(col, ops.DEFAULT_CONFIG)
-result.cards, result.reviews, result.loss_6, result.loss_7, result.default_6 = 1000, 800, 0.35, 0.33, 0
+result.cards, result.reviews, result.loss_6, result.loss_7, result.default_6, result.default_7 = 1000, 800, 0.35, 0.33, 0, 0
 result.retention_6, result.retention_7 = 0.9, 0.875
 result.decks, result.times = 3, [[(0.002, 200, 0.9, 1.0, 0.91), (0.4, 100, 0.8, 1.0, 0.85), (2, 300, 0.9, 0.95, 0.91), (12, 100, 0.85, 0.9, 0.85)]] + [[]] * 5
 result.times[3] = result.times[0][2:] + [(40, 50, 0.8, 0.9, 0.82)]
@@ -709,15 +719,14 @@ except RuntimeError:
     pass
 assert tab.result is None, "closing the window stops the calculation"
 # what it says about fairness, and with few reviews
-default = dict(fitted, params=ops.DEFAULT_CONFIG["params"])
-for cfg, default_6, words in ((fitted, 900, "FSRS-6 uses its default"), (default, 0, "FSRS-7 still uses its default"), (default, 900, "")):
-    result.default_6 = default_6
-    for note in (charts.said_graph(result, cfg).note, charts.forgetting_graph(result, 0, cfg).note):
+for default_7, default_6, words in ((400, 900, "FSRS-6 uses its default"), (600, 0, "FSRS-7 still uses its default"), (600, 900, "")):
+    result.default_6, result.default_7 = default_6, default_7
+    for note in (charts.said_graph(result).note, charts.forgetting_graph(result, 0).note):
         assert words in note and ("Not quite fair" in note) == bool(words), note
 result.loss_6 = 0.31
-assert "FSRS-6 was closer" in charts.said_graph(result, fitted).note
+assert "FSRS-6 was closer" in charts.said_graph(result).note
 result.said_6 = result.said_6[:1]
-assert charts.said_graph(result, fitted) is None and [charts.duration(d) for d in (5e-5, 0.007, 0.4, 3.21, 40, 900)] == \
+assert charts.said_graph(result) is None and [charts.duration(d) for d in (5e-5, 0.007, 0.4, 3.21, 40, 900)] == \
     ["4 s", "10 min", "10 h", "3.2 days", "40 days", "2.5 years"]
 for most, want in ((0, (1, 1)), (3, (3, 1)), (7, (8, 2)), (375, (400, 100)), (1234, (1500, 500))):
     assert charts.nice_scale(most) == want, (most, charts.nice_scale(most))
@@ -819,10 +828,11 @@ for who, someone, cfg, dots in (
 col, mw.col = mine
 # My progress in words
 def result(n=0, expected=None, right=None, luck=None, new=0, month=(0, None, None, None), **more):
-    return types.SimpleNamespace(**{**dict(answers={1: (n, expected, right, luck), 7: month, 30: month}, new=new, cards=820, known=640.4, days=[2, 1, 0],
+    return types.SimpleNamespace(**{**dict(answers={1: (n, expected, right, luck), 7: month, 30: month}, new=new, unseen=0, cards=820, known=640.4, days=[2, 1, 0],
                                            known_then=[600.2, 620, 640.4], cards_then=[800, 810, 820], sampled=False), **more})
 for r, want in (
         (result(), "No reviews yet today."), (result(new=1), "No reviews yet today, but 1 new card."),
+        (result(unseen=12), "12 cards today, but no prediction yet to compare with."), (result(new=2, unseen=1), "1 card and 2 new cards today, but no prediction yet to compare with."),
         (result(1, 0.9, 1.0, 0.3), "1 review today. FSRS-7 expected you to remember 90%, you remembered 100%. That fits: a difference like this is normal luck."),
         (result(1200, 0.881, 0.879, 0.01, new=12), "1,200 reviews today and 12 new cards. FSRS-7 expected you to remember 88%, you remembered 88%. Just as expected."),
         (result(300, 0.88, 0.95, 0.018), "300 reviews today. FSRS-7 expected you to remember 88%, you remembered 95%. Better than expected!"),

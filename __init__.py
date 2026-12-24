@@ -138,8 +138,9 @@ def on_optimize():
         showInfo((f"Optimized on {res.used}. {res.instead} They are saved for {target}." if res.instead else
                   f"New FSRS-7 parameters saved for {target}, from {res.used}. Log loss {res.before:.4f} → {res.after:.4f}, "
                   "lower is better.") +
-                 f"\n\nYour next answers use them. Cards that are already scheduled keep their "
-                 f"dates. To move them too, use “{names.MOVE}”.")
+                 (f"\n\nYour next answers use them. Cards that are already scheduled keep their "
+                  f"dates. To move them too, use “{names.MOVE}”." if cfg2["enabled"] else
+                  "\n\nFSRS-7 is off. It uses them when you switch it on again."))
         run_upkeep(thorough=True)  # the cards' states follow the parameters
 
     def failed(err):
@@ -239,15 +240,16 @@ def check_report(out):
     if not out.enabled:
         lines += ["", "FSRS-7 is off: Anki schedules your cards."]
     lines += ["", "DUE NOW"] + ([] if out.decks else ["Nothing."])
+    percent = lambda x: f"{x * 100:.3g}%"  # noqa: E731  (half percents can be set)
     early = 0
     for name, d in sorted(out.decks.items()):
         n = d.learning + d.reviews
         early += d.early
         lines.append(f"{name}: {d.reviews:,} reviews, {d.learning:,} learning. You would remember about "
-                     f"{d.recall / n:.0%} of them now (your target: {d.retention:.0%}).")
+                     f"{d.recall / n:.0%} of them now (your target: {percent(d.retention)}).")
         if d.anki_retention and abs(d.anki_retention - d.retention) > 0.001:
-            lines.append(f"    Deck Options say {d.anki_retention:.0%} desired retention, but FSRS-7 uses the "
-                         f"{d.retention:.0%} from the add-on's settings.")
+            lines.append(f"    Deck Options say {percent(d.anki_retention)} desired retention, but FSRS-7 uses the "
+                         f"{percent(d.retention)} from the add-on's settings.")
     if out.decks:
         lines += ["", "Learning cards are cards you studied a short while ago. FSRS-7 brings them back after "
                   "minutes or hours, also at night. They wait if you leave them.",

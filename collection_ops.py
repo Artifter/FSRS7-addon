@@ -22,7 +22,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from anki.errors import SearchError
+from anki.errors import InvalidInput, SearchError
 
 from . import fsrs7, history, log_snapshot, optimizer, settings_record
 
@@ -296,14 +296,18 @@ def link_decks(col, cfg):
     by name, the only thing Anki gives it. True if `cfg` changed."""
     names = {d.id: d.name for d in col.decks.all_names_and_ids()}
     ids = {name: did for did, name in names.items()}
+    held = {r.get("id") for r in cfg.get("decks", [])}
     rules, changed = [], False
     for r in cfg.get("decks", []):
         r = dict(r)
         if r.get("id") in names:
             if r["deck"] != names[r["id"]]:
                 r["deck"], changed = names[r["id"]], True
-        elif r["deck"] in ids and r.get("id") != ids[r["deck"]]:
-            r["id"], changed = ids[r["deck"]], True
+        elif r["deck"] in ids:
+            changed = True
+            if ids[r["deck"]] in held:  # of a deleted deck, whose name another listed deck has now
+                continue
+            r["id"] = ids[r["deck"]]
         rules.append(r)
     if changed:
         cfg["decks"] = rules
@@ -421,6 +425,21 @@ def _ignore_before(col, where=""):
     return {cid: dates[did] for cid, did in col.db.all(f"select id, {home} from cards {where}") if did in dates}
 
 
+def _start_share(col, where=""):
+    """{card id: what Anki multiplies the first known interval with to get a stability} for
+    presets whose "Historical retention" isn't 90%: with 80% an interval was too long for 90%."""
+    from .comparison import fill_6  # (imports this module)
+    home, share = "(case when odid then odid else did end)", {}
+    for did in col.db.list(f"select distinct {home} from cards {where}"):
+        anki = anki_options(col, did)
+        if abs(anki.sm2_retention - 0.9) > 1e-4:
+            power = -1 / fill_6(anki.params)[20]
+            share[did] = (0.9 ** power - 1) / (anki.sm2_retention ** power - 1)
+    if not share:
+        return {}
+    return {cid: share[did] for cid, did in col.db.all(f"select id, {home} from cards {where}") if did in share}
+
+
 def read_histories(col):
     """The histories of all cards. Anki keeps the log entries of deleted cards; they
     don't count."""
@@ -428,7 +447,7 @@ def read_histories(col):
         "select cid, id, ease, type, ivl, lastIvl, factor from revlog "
         "where cid in (select id from cards) order by cid, id"
     )
-    return history.card_histories(rows, _ignore_before(col))
+    return history.card_histories(rows, _ignore_before(col), _start_share(col))
 
 
 def _training_decks(col, cfg, deck):
@@ -466,7 +485,7 @@ def training_histories(col, cfg, deck=None):
     for search, (decks, preset) in training_searches(col, cfg, deck).items():
         try:
             found = set(col.find_cards(search or "-is:suspended"))
-        except SearchError as e:
+        except (SearchError, InvalidInput) as e:
             raise ValueError(f"The search below the FSRS parameters in Deck Options (preset “{preset}”) has a mistake, "
                              f"so the cards to learn from can't be found: {search}\n\n{e}") from e
         cards.update(cid for cid, did in home if did in decks and cid in found)
@@ -689,7 +708,8 @@ def check_collection(col, progress=None):
         d.reviews += review
         d.recall += fsrs7.retrievability(deck.params, max(0.0, (now - last) / 86400), found[0] if found else st)
         shortest = min(fuzz_range(ivl)[0], deck.max_interval)
-        d.early += review and today - max(0, int((cutoff - last) // 86400)) + shortest > today
+        # (in a filtered deck `due` is only the place in it)
+        d.early += review and not card.odid and today - max(0, int((cutoff - last) // 86400)) + shortest > today
     return out
 
 
@@ -700,7 +720,7 @@ def check_collection(col, progress=None):
 # customData keys and make no undo entry: the states are derived data.
 
 def _histories_for(col, cids):
-    rows, ignore = [], {}
+    rows, ignore, share = [], {}, {}
     cids = list(cids)
     for i in range(0, len(cids), 500):
         chunk = ",".join(str(int(c)) for c in cids[i:i + 500])
@@ -708,7 +728,8 @@ def _histories_for(col, cids):
             "select cid, id, ease, type, ivl, lastIvl, factor from revlog "
             f"where cid in ({chunk}) order by cid, id")
         ignore.update(_ignore_before(col, f"where id in ({chunk})"))
-    return history.card_histories(rows, ignore)
+        share.update(_start_share(col, f"where id in ({chunk})"))
+    return history.card_histories(rows, ignore, share)
 
 
 # Review log rows that are answers, as Anki's FSRS counts them: not Manual /

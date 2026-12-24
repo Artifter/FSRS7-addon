@@ -54,7 +54,7 @@ def time_axis(days):
     return dict(x=[math.log(t) for t in days], ticks=ticks)
 
 
-def forgetting_graph(r, kind, cfg):
+def forgetting_graph(r, kind):
     """What was remembered after how long and what was predicted, over all decks."""
     groups = r.times[kind]
     if len(groups) < 2:
@@ -75,7 +75,7 @@ def forgetting_graph(r, kind, cfg):
     return SimpleNamespace(
         title="How much you remember, by the time since the last answer" if kind == comparison.ALL else
         "How much you remember of new cards at their first review" if kind == comparison.FIRST else
-        f"How much you remember after answering {KINDS[kind][6:]}", note=note + fairness(r, cfg), **time_axis([g[0] for g in groups]),
+        f"How much you remember after answering {KINDS[kind][6:]}", note=note + fairness(r), **time_axis([g[0] for g in groups]),
         heads=[f"{duration(g[0])} after the last answer · {g[1]:,} answers" for g in groups],
         rows=[(f"about {duration(g[0])} ({g[1]:,} answers)", i) for i, g in enumerate(groups)], head="Time since the last answer",
         series=[line(SEVEN, "seven", [g[4] for g in groups]), line(SIX, "six", [g[3] for g in groups]),
@@ -112,17 +112,17 @@ def duration(days):
     return f"{minutes / 60:.0f} h" if minutes < 23.5 * 60 else f"{days:.1f} days" if days < 9.95 else f"{days:.0f} days"
 
 
-def fairness(r, cfg):
-    default_7 = cfg["params"] == ops.DEFAULT_CONFIG["params"] and not any("params" in d for d in cfg["decks"])
-    if r.default_6 > r.cards / 2 and not default_7:
+def fairness(r):
+    default_6, default_7 = r.default_6 > r.cards / 2, r.default_7 > r.cards / 2
+    if default_6 and not default_7:
         return ("Not quite fair: FSRS-6 uses its default parameters, because it wasn't optimized in Deck Options "
                 "for most of these cards.")
-    if default_7 and r.default_6 <= r.cards / 2:
+    if default_7 and not default_6:
         return "Not quite fair: FSRS-7 still uses its default parameters. Adapt it to your memory first."
     return "" if default_7 else "Both were fitted to your reviews, so this doesn't prove how well they predict new ones."
 
 
-def said_graph(r, cfg):
+def said_graph(r):
     """How often answers with a certain prediction were right. None without enough answers."""
     if not r.said_6 or not r.said_7 or len(r.said_6 + r.said_7) < 4:
         return None
@@ -135,7 +135,7 @@ def said_graph(r, cfg):
         title="When it says 90%, do you remember 90%?",
         note="From left to right: what was predicted; upwards: how much you remembered. The closer to the dashed line, the "
              f"better. On {r.reviews:,} answers after a day or more {where(r)}, {verdict}: average error {r.loss_7:.3f} with "
-             f"FSRS-7 and {r.loss_6:.3f} with FSRS-6 (log loss, lower is better). " + fairness(r, cfg),
+             f"FSRS-7 and {r.loss_6:.3f} with FSRS-6 (log loss, lower is better). " + fairness(r),
         x=x, ticks=[(k / 100, f"{k}%") for k in range(0, 101, step) if x[0] - 0.005 <= k / 100 <= x[-1] + 0.005],
         heads=[f"{name} predicted {q:.0%} for {n:,} answers" for q, name, n, _ in points],
         rows=[(f"{name} predicted {q:.0%} ({n:,} answers)", i) for i, (q, name, n, _) in enumerate(points)], head="Predicted",
@@ -426,7 +426,7 @@ class ComparisonTab(QWidget):
             return self.message("Comparing your reviews…")
         if isinstance(r, str):
             return self.message(f"The comparison failed: {r}")
-        graph = (forgetting_graph(r, self.kind.currentIndex(), self.cfg) if which == 0 else said_graph(r, self.cfg)
+        graph = (forgetting_graph(r, self.kind.currentIndex()) if which == 0 else said_graph(r)
                  if which == 1 else due_graph(r) if r.cards else None)
         if graph is None:
             return self.message("There aren't enough reviews yet.")

@@ -433,7 +433,7 @@ for search in ("-deck:Old", "-tag:crammed", "  deck:Main -is:suspended "):
     r = train()
     check(r.params == alone and r.used.startswith(f"{n['good']:,} reviews of 130 cards (") and r.used.endswith("; cards picked by the search in Deck Options)"), search, r.used)
 fails("Only 0 usable reviews; at least 400 are needed. The search below the FSRS parameters in Deck Options picks the cards", "Old", decks=[{"deck": "Old"}])
-for search in ("(", "rated:x", '"', "deck:Main and"):
+for search in ("(", "rated:x", '"', "deck:Main and", "re:[a"):
     col.decks.update_config(dict(conf, weightSearch=search))
     fails("has a mistake")
     fails("preset “Default”")
