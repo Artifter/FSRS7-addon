@@ -8,3 +8,8 @@ SWITCH_ON = "Switch FSRS-7 on"
 SWITCH_OFF = "Switch FSRS-7 off for now"
 REMOVE = "Remove FSRS-7 completely"
 REPAIR = "Repair FSRS-7 data"
+ONLY = "Only the decks FSRS-7 is used for are counted."
+
+
+def cards(n):
+    return f"{n:,} card{'' if n == 1 else 's'}"

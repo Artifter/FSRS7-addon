@@ -141,7 +141,12 @@ function fsrs7Schedule() {
   // of days both make Anki's number too small, and it can count whole days. A
   // learning card that got a date by hand has interval 0: then the days are unknown.
   var seen = step ? stepDays : curN.review && curN.review.memoryState && curN.review.scheduledDays ? curN.review.elapsedDays : null;
-  if (stored && seen !== null && (now - +cur.t7) / 86400 > seen + 2) stored = false;
+  // With own steps, Hard on the first one waits longer than the step, which is what
+  // Anki counts with (1d 7d: 4 days).
+  var hardH = step && holder(states.hard), hardN = hardH && hardH.obj[hardH.key];
+  var hardStep = hardN && (hardN.learning || (hardN.relearning && hardN.relearning.learning));
+  var longer = hardStep ? Math.max(0, hardStep.scheduledSecs - step.scheduledSecs) / 86400 : 0;
+  if (stored && seen !== null && (now - +cur.t7) / 86400 > seen + Math.max(2, longer + 1)) stored = false;
   if (curKind === "new") {
     prev = null; // also after "Reset": a stored state from before no longer applies
   } else if (stored) {

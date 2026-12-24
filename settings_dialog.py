@@ -1,4 +1,6 @@
 """The settings form (Tools › FSRS-7 Sync › Settings…)."""
+import html
+
 import aqt
 from aqt.operations import QueryOp
 from aqt.qt import (
@@ -267,6 +269,7 @@ class SettingsDialog(QDialog):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setHighlightSections(False)
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)  # both ends of "A::B::C" say something
+        self.table.setWordWrap(False)  # else a name with spaces only loses its end
         self.table.setTabKeyNavigation(False)  # Tab goes from field to field
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -280,6 +283,8 @@ class SettingsDialog(QDialog):
             buttons.addWidget(button)
             if fn != self.ask_deck:
                 self.row_buttons.append(button)
+            else:
+                self.add_button = button
         buttons.addStretch()
 
         self.penalties = _check("Avoid very short same-day intervals and sudden jumps",
@@ -287,6 +292,7 @@ class SettingsDialog(QDialog):
         self.max_reviews = _number(cfg["optimizerMaxReviews"], 400, 100_000_000)
         self.epochs = _number(cfg["optimizerEpochs"], 1, 100)
         self.params = QPlainTextEdit(", ".join(f"{x:g}" for x in cfg["params"]))
+        self.params.setTabChangesFocus(True)
         self.optimize = OptimizePanel(self.value, self.use_params, lambda on: self.save.setEnabled(not on))
         defaults = QPushButton("Use the default parameters")
         defaults.setAutoDefault(False)
@@ -304,7 +310,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(_Note("Settings also apply to subdecks. Empty a field to go back to the value of all decks. "
                             "To give a deck its own parameters, choose it in the Optimizer tab."))
 
-        tabs = QTabWidget()
+        tabs = self.tabs = QTabWidget()
         tabs.addTab(_tab(
             self.enabled, ("Desired retention:", self.retention), ("Maximum interval:", self.max_interval),
             self.fuzz, self.steps, ("Shortest learning delay:", self.min_secs),
@@ -321,7 +327,7 @@ class SettingsDialog(QDialog):
         self.comparison = ComparisonTab(self.value)
         tabs.addTab(self.comparison, "Compare with FSRS-6")
         # it calculates only when it is looked at
-        tabs.currentChanged.connect(lambda i: tabs.widget(i) is self.comparison and self.comparison.refresh())
+        tabs.currentChanged.connect(lambda _: self.refresh_tab())
         self.finished.connect(lambda _: (self.comparison.stop(), self.optimize.stop()))
 
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -343,12 +349,16 @@ class SettingsDialog(QDialog):
         self.follow_shared()
         self.rules_changed()
 
+    def refresh_tab(self):
+        if self.tabs.currentWidget() is self.comparison:
+            self.comparison.refresh()
+
     # ---- deck table
     def add_rule(self, rule):
         row = self.table.rowCount()
         self.table.insertRow(row)
         self.table.setItem(row, COL_DECK, QTableWidgetItem(rule["deck"]))
-        self.table.item(row, COL_DECK).setToolTip(rule["deck"])
+        self.table.item(row, COL_DECK).setToolTip(html.escape(rule["deck"]))
         self.table.setCellWidget(row, COL_RETENTION, _percent(rule.get("retention"), shared=True))
         self.table.setCellWidget(row, COL_MAX, _number(rule.get("maxInterval"), 1, 36500, " days", shared=True))
         self.table.setItem(row, COL_PARAMS, QTableWidgetItem("Own" if "params" in rule else SHARED))
@@ -363,13 +373,17 @@ class SettingsDialog(QDialog):
 
     def rules_changed(self):
         row = self.table.currentRow()
+        self.add_button.setEnabled(bool(self.free_decks()))
         self.row_buttons[0].setEnabled(row >= 0)
         self.row_buttons[1].setEnabled(row >= 0 and "params" in self.rules[row])
         self.optimize.offer(dict(self.cfg, decks=self.rules, onlyListedDecks=bool(self.coverage.currentIndex())))
 
+    def free_decks(self):
+        listed = {r["deck"] for r in self.rules}
+        return [n for n in self.deck_names if n not in listed]
+
     def ask_deck(self):
-        free = [n for n in self.deck_names if n not in [r["deck"] for r in self.rules]]
-        name, ok = pick(self, "Add deck", "Deck (subdecks are included):", free)
+        name, ok = pick(self, "Add deck", "Deck (subdecks are included):", self.free_decks())
         if ok and name:
             self.add_rule({"deck": name})
             self.follow_shared()
@@ -397,12 +411,14 @@ class SettingsDialog(QDialog):
         """Put optimized parameters in the window. False if the deck isn't listed any more."""
         if deck is None:
             self.params.setPlainText(", ".join(f"{x:g}" for x in params))
+            self.refresh_tab()  # somebody may look at the comparison meanwhile
             return True
         for row, rule in enumerate(self.rules):
             if rule["deck"] == deck:
                 rule["params"] = params
                 self.table.item(row, COL_PARAMS).setText("Own")
                 self.rules_changed()
+                self.refresh_tab()
                 return True
         return False
 
@@ -418,7 +434,7 @@ class SettingsDialog(QDialog):
             if not days.is_shared():
                 rule["maxInterval"] = days.value()
             rules.append(rule)
-        text = self.params.toPlainText().strip().strip("[]").replace(",", " ")
+        text = self.params.toPlainText().strip().strip("[]").replace(",", " ").replace(";", " ")
         try:
             params = [float(x) for x in text.split()]
         except ValueError:
@@ -440,6 +456,6 @@ class SettingsDialog(QDialog):
         except ValueError as e:
             problem = str(e)
         if problem:
-            showWarning(problem, parent=self)
+            showWarning(problem, parent=self, textFormat="plain")
         else:
             super().accept()

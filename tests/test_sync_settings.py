@@ -39,7 +39,7 @@ def check(cond, msg):
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     PORT = s.getsockname()[1]
-USERS = [f"user{i}" for i in range(30)]
+USERS = [f"user{i}" for i in range(34)]
 server = subprocess.Popen(
     [sys.executable, "-m", "anki.syncserver"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     env=dict(os.environ, SYNC_BASE=tempfile.mkdtemp(), SYNC_HOST="127.0.0.1", SYNC_PORT=str(PORT),
@@ -102,11 +102,13 @@ class Computer(Device):
         folder = tempfile.mkdtemp()
         mw.col, mw.update_undo_actions = self.col, lambda: None
         mw.form = types.SimpleNamespace(menuTools=QMenu())
-        mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: self.auth)
+        mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: self.auth, profiles=lambda: ["User 1"])
         mw.addonManager = types.SimpleNamespace(
             addonFromModule=lambda m: m, addon_meta=lambda m: None, toggleEnabled=None, allAddons=lambda: [],
             addonsFolder=lambda m=None: folder)
-        mw.on_sync_button_clicked = self.sync
+        self.media, self.waiting = 0, []  # how often Anki is still busy with media, what waits for a timer
+        mw.on_sync_button_clicked = lambda: self.logs.append(1) if self.media else self.sync()
+        mw.media_syncer, self.logs = types.SimpleNamespace(is_syncing=lambda: self.media > 0), []
         aqt.mw = mw
         name = f"fsrs7_pc{Computer.count}"
         spec = importlib.util.spec_from_file_location(name, os.path.join(ADDON, "__init__.py"),
@@ -131,6 +133,7 @@ class Computer(Device):
                 self.ok(self.op(outer.col))
 
         a.CollectionOp = a.QueryOp = Op
+        a.QTimer = types.SimpleNamespace(singleShot=lambda ms, fn: self.waiting.append(fn))
         a.askUser = lambda text, **k: self.asked.append((text, k)) or self.answer
         a.showInfo = a.showWarning = lambda text, **k: self.said.append(text)
         a.tooltip = lambda text, **k: None
@@ -147,6 +150,7 @@ class Computer(Device):
         self.addon.on_sync_will_start()
         super().sync()
         self.addon.on_sync_did_finish()
+        self.addon.on_operation(types.SimpleNamespace(deck=True, card=True, config=True), None)  # Anki's mw.reset()
         self.addon.after_sync()  # what its timer does
 
     def change(self, **settings):
@@ -342,6 +346,40 @@ try:
     check(second.quiet() and pc.quiet(), "without questions")
     print("a deck renamed on the phone keeps its rule there")
 
+    # ---- the same while Anki is still busy with media: its sync button does nothing then
+    pc, phone = household(next(users))
+    did = pc.col.decks.id("Exam")
+    pc.change(decks=[{"deck": "Exam", "maxInterval": 9}], retention=0.9)
+    pc.sync()
+    phone.study()  # with the old settings
+    phone.sync()
+    pc.media, pc.waiting[:] = 2, []
+    pc.sync()
+    check(len(pc.asked) == 1 and not pc.logs and phone.retention() == 0.8, "asked, waits for the media")
+    while pc.waiting:
+        fn = pc.waiting.pop(0)
+        if fn.__name__ == "sync_again":
+            pc.media -= 1
+            fn()
+    phone.sync()
+    check(phone.retention() == 0.9 and not pc.logs, "then it syncs")
+    pc.mw.setEnabled(False)  # Anki is closing: no question any more, its window goes away
+    phone.col.decks.rename(1, "Phone")
+    pc.quiet()
+    before = pc.mod()
+    pc.addon.settle_settings()
+    check(pc.quiet() and pc.mod() == before, "nothing while Anki closes")
+    print("a second sync waits for the media")
+
+    # ---- a computer that was off for a long time: the change is still known there
+    pc, phone, second = household(next(users), 2)
+    for i in range(60):
+        pc.addon.apply_settings(dict(pc.addon.get_config(), retention=0.85 if i % 2 else 0.8))
+    pc.sync()
+    second.sync()
+    check(second.quiet() and second.retention() == 0.85, "not taken for a change on two computers")
+    print("many changes")
+
     # ---- undoing Pause is a change too
     pc, phone = household(next(users))
     pc.addon.on_pause()
@@ -457,6 +495,24 @@ try:
         check(version(d) == ops.SCRIPT_VERSION and "// older code" not in d.col.get_config("cardStateCustomizer") and d.retention() == 0.8, "after it")
     check(pc.quiet(), "without questions")
     print("a new script reaches every device")
+
+    # ---- the other computer has a newer version: what this one says fits
+    for on in (True, False):
+        pc, phone, second = household(next(users), 2)
+        second.change(retention=0.95)
+        pc.col.set_config("fsrs7SyncConfig", dict(pc.col.get_config("fsrs7SyncConfig"), scriptVersion=999, enabled=on))
+        pc.col.set_config("cardStateCustomizer", pc.col.get_config("cardStateCustomizer").replace(
+            f"{ops.VERSION_LINE}{ops.SCRIPT_VERSION}\n", f"{ops.VERSION_LINE}999\n") if on else "")
+        Device.sync(pc)
+        second.quiet()
+        second.sync()
+        check(len(second.said) == on, second.said)
+        if on:
+            check("still scheduled with FSRS-7" in second.said[0] and "desired retention 95.0% instead of 80.0%" in second.said[0], second.said)
+        second.said.clear()
+        second.addon.on_resume()
+        check(len(second.said) == 1 and ("still scheduled with FSRS-7" in second.said[0]) == on, second.said)
+    print("messages about a newer version")
 finally:
     server.terminate()
 print(f"SYNC SETTINGS OK ({checks} checks)")

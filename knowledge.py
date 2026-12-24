@@ -1,6 +1,7 @@
 """How reviewing goes, for "My progress": what FSRS-7 expected and what was remembered,
 and how many cards are known, now and before (reads only)."""
 import math
+import random
 import time
 from types import SimpleNamespace
 
@@ -10,7 +11,7 @@ from . import fsrs7, history
 DAY = 86400
 SPANS = (1, 7, 30)  # days, today included
 LONGEST = 90  # days in the graph
-MAX_CARDS = 20000  # more than that: the graph uses every second, third... card
+MAX_CARDS = 20000  # more than that: the graph uses a part of them
 
 
 def days_before(first, cutoff):
@@ -38,6 +39,8 @@ def progress(col, cfg, report=None, now=None):
     days = days_before(min((h["revs"][0][0] for h, _ in cards), default=now * 1000) / 1000, cutoff)
     ends = [cutoff - d * DAY for d in days[:-1]] + [now]
     known, studied, every = [0.0] * len(ends), [0] * len(ends), math.ceil(len(cards) / MAX_CARDS)
+    # above that many a part at random: every second card could always be the same side of a note
+    chosen = set(random.Random(1).sample(range(len(cards)), MAX_CARDS)) if every > 1 else range(len(cards))
     spans, new, unseen, total = {n: [0, 0.0, 0, 0.0] for n in SPANS}, 0, 0, 0.0
     for n, (h, w) in enumerate(cards):
         if report and n % 200 == 0:
@@ -46,7 +49,7 @@ def progress(col, cfg, report=None, now=None):
         for i, (rid, rating) in enumerate(h["revs"]):
             t = rid / 1000
             ago = int((cutoff - t) // DAY)
-            if n % every == 0:
+            if n in chosen:
                 while at < len(ends) - 1 and ends[at] < t:
                     if state:
                         known[at] += fsrs7.retrievability(w, (ends[at] - last) / DAY, state)
@@ -66,7 +69,7 @@ def progress(col, cfg, report=None, now=None):
                 state = fsrs7.step(w, state, (t - last) / DAY, rating)
             last = t
         total += fsrs7.retrievability(w, (now - last) / DAY, state)
-        if n % every == 0:
+        if n in chosen:
             for k in range(at, len(ends)):
                 known[k] += fsrs7.retrievability(w, (ends[k] - last) / DAY, state)
                 studied[k] += 1

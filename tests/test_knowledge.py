@@ -142,4 +142,27 @@ for round_ in range(12):
     except ZeroDivisionError:
         pass
     col.close()
+
+# a big collection of notes with two cards each, whose second one was started months later
+path = os.path.join(tempfile.mkdtemp(), "c.anki2")
+col = Collection(path)
+now, model = time.time(), col.models.by_name("Basic (and reversed card)")
+for i in range(300):
+    n = col.new_note(model)
+    n["Front"], n["Back"] = f"f{i}", f"b{i}"
+    col.add_note(n, 1)
+    for k, c in enumerate(n.cards()):
+        for j, ago in enumerate((60, 50, 25) if k == 0 else (15, 10, 5)):
+            col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)", int((now - ago * DAY) * 1000) + 10 * i + j,
+                           c.id, -1, 3, 10, 1, 2500, 5000, 1 if j else 0)
+        c.type, c.queue, c.ivl, c.due = 2, 2, 60, col.sched.today + 30
+        col.update_card(c)
+cfg = ops.get_config(col)
+whole = knowledge.progress(col, cfg, now=now)
+knowledge.MAX_CARDS = 300
+part = knowledge.progress(col, cfg, now=now)
+knowledge.MAX_CARDS = 20000
+check(part.sampled and whole.cards == 600 and min(whole.cards_then) < 310, "two waves of cards")
+for a, b in zip(part.cards_then + part.known_then, whole.cards_then + whole.known_then):
+    check(abs(a - b) <= 60, f"a part of the cards shows about the same graph: {a} instead of {b}")
 print(f"KNOWLEDGE OK ({checks} checks)")

@@ -8,23 +8,21 @@ from aqt.qt import QDialog, QDialogButtonBox, QFont, QGridLayout, QLabel, Qt, QV
 
 from . import knowledge, names
 from .charts import Plot, count, fit, line, nice_scale, percent
+from .names import cards
 
 FAR, ENOUGH = 0.05, 400  # when to advise optimizing: how far off, on how many answers (the optimizer needs that many)
 ROWS = {1: "Today", 7: "Last 7 days", 30: "Last 30 days"}
 
 
-def cards(n):
-    return f"{n:,} card{'' if n == 1 else 's'}"
-
-
-def today(r):
-    """Today in words."""
+def today(r, only=False):
+    """Today in words. only: FSRS-7 is only used for some decks."""
     n, expected, right, luck = r.answers[1]
     new = f"{r.new:,} new card{'' if r.new == 1 else 's'}"
     if not n and r.unseen:  # e.g. new cards that got a date by hand
         return f"{cards(r.unseen)}{f' and {new}' if r.new else ''} today, but no prediction yet to compare with."
     if not n:
-        return f"No reviews yet today, but {new}." if r.new else "No reviews yet today."
+        where = " in the decks FSRS-7 is used for" if only else ""
+        return f"No reviews yet today{where}, but {new}." if r.new else f"No reviews yet today{where}."
     text = (f"{n:,} review{'' if n == 1 else 's'} today{f' and {new}' if r.new else ''}. FSRS-7 expected you to "
             f"remember {percent(expected)}, you remembered {percent(right)}. ")
     if percent(expected) == percent(right):
@@ -72,8 +70,7 @@ class ProgressDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(names.PROGRESS)
         self.resize(600, 560)
-        self.setMinimumWidth(480)
-        self.result_, self.closed, self.off = None, False, not cfg["enabled"]
+        self.result_, self.closed, self.off, self.only = None, False, not cfg["enabled"], cfg["onlyListedDecks"]
         bold = QFont(self.font())
         bold.setBold(True)
         self.today, self.advice, self.known, self.note = QLabel("Reading your reviews…"), QLabel(), QLabel(), QLabel()
@@ -104,6 +101,7 @@ class ProgressDialog(QDialog):
         lay.addWidget(self.plot, 1)
         lay.addWidget(self.note)
         lay.addWidget(box)
+        self.setMinimumWidth(max(480, lay.totalMinimumSize().width()))  # more with a large font
         self.finished.connect(lambda _: setattr(self, "closed", True))
         self.calculate(cfg)
 
@@ -125,7 +123,7 @@ class ProgressDialog(QDialog):
 
     def show_result(self, r):
         self.result_ = r
-        self.today.setText(today(r))
+        self.today.setText(today(r, self.only))
         for span, cells in self.numbers.items():
             n, expected, right, _ = r.answers[span]
             for cell, text in zip(cells, (count(n), percent(expected), percent(right))):
@@ -139,7 +137,7 @@ class ProgressDialog(QDialog):
         else:
             self.plot.show_message("The graph starts after a few days." if r.cards else "")
         self.note.setText(
-            ("FSRS-7 is off, so these are only its estimates. " if self.off else "")
+            ("FSRS-7 is off, so these are only its estimates. " if self.off else "") + (names.ONLY + " " if self.only else "")
             + "Again means forgotten. Repeats on the same day count too, so the numbers can be lower than your desired "
             "retention. The graph is about the cards you have now and uses FSRS-7's current parameters." + (" It is estimated from a part of them." if r.sampled else ""))
         fit(self)

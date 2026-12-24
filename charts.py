@@ -180,7 +180,7 @@ def fit(widget):
 # ---------------------------------------------------------------- drawing
 
 class Plot(QWidget):
-    LEFT, RIGHT, TOP, BOTTOM = 46, 20, 34, 26
+    LEFT, RIGHT = 46, 20
 
     def __init__(self):
         super().__init__()
@@ -206,13 +206,17 @@ class Plot(QWidget):
         wide = QFontMetricsF(self.small()).horizontalAdvance
         return max(self.LEFT, max((wide(self.graph.form(y)) for y in self.graph.steps), default=0) + 10)
 
+    def margins(self):
+        """Room above for the legend and below for the axis, also with a large font."""
+        high = QFontMetricsF(self.small()).height()
+        return max(34, high + 18), max(26, high + 10)
+
     def area(self):
-        g, right = self.graph, self.RIGHT
+        g, right, (top, bottom) = self.graph, self.RIGHT, self.margins()
         if g.ends:
             wide = QFontMetricsF(self.small()).horizontalAdvance
             right += max(36, max(wide(g.form(s.values[-1])) for s in g.series) - 9)
-        return QRectF(self.left(), self.TOP, max(1, self.width() - self.left() - right),
-                      max(1, self.height() - self.TOP - self.BOTTOM))
+        return QRectF(self.left(), top, max(1, self.width() - self.left() - right), max(1, self.height() - top - bottom))
 
     def px(self, x):
         g, a = self.graph, self.area()
@@ -227,6 +231,7 @@ class Plot(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setLayoutDirection(Qt.LayoutDirection.LeftToRight)  # the texts are English in every language
         ink = self.palette().color(QPalette.ColorRole.WindowText)
         surface = self.palette().color(QPalette.ColorRole.Window)
         soft, grid = QColor(ink), QColor(ink)
@@ -289,7 +294,7 @@ class Plot(QWidget):
     def draw_legend(self, p, ink, surface, high):
         x = self.area().left()
         for s in self.graph.series:
-            y = 10.0
+            y = max(10.0, high / 2 + 2)
             if s.dots:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(self.color(s, ink))

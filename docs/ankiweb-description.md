@@ -51,7 +51,7 @@ You can also right-click a card to see its FSRS-7 values, add them as columns in
 ### Getting started
 
 1. Install the add-on and restart Anki. You'll find it under **Tools › FSRS-7 Sync**.
-2. Choose **Adapt FSRS-7 to my memory (optimize)…**
+2. Choose **Adapt FSRS-7 to my memory (optimize)…** If you have fewer than 400 reviews, choose **Switch FSRS-7 on** instead. That's all you need then.
 3. Sync all your devices and make a backup (**File › Create Backup**).
 4. Choose **Move my cards to FSRS-7 dates (reschedule)…**
 5. Sync again, and sync your phone before you study on it.

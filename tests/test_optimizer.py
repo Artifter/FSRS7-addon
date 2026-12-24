@@ -496,6 +496,15 @@ for after in (0, 7):
     except optimizer.Cancelled:
         check(len(asked) == after + 1)
 
+# or when only the last calculations are left (seconds in a big collection)
+asked = []
+train(stop=lambda: asked.append(1) and False)
+try:
+    train(stop=lambda: asked.pop() and not asked)
+    check(False, "the last look counts too")
+except optimizer.Cancelled:
+    check(not asked)
+
 # 400 are enough, 399 aren't; same-day ones count, first answers don't
 col = new_col()
 for cid in range(100):

@@ -35,7 +35,7 @@ CD_KEYS = ("s7", "f7", "d7", "t7")
 SCHEMA_VERSION = 8
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
-SCRIPT_VERSION = 6
+SCRIPT_VERSION = 7
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_SUSPENDED = -1
@@ -70,6 +70,10 @@ DEFAULT_CONFIG = {
 def _read(name):
     with open(os.path.join(ADDON_DIR, name), encoding="utf-8") as f:
         return f.read()
+
+
+# read at once: when Anki updates the add-on, the old version runs until Anki is closed
+SCRIPT = [_read("fsrs7_core.js"), _read("fsrs7_glue.js")]
 
 
 # ---------------------------------------------------------------- config & script
@@ -196,8 +200,7 @@ def build_block(cfg):
         BEGIN,
         VERSION_LINE + str(SCRIPT_VERSION),
         "var FSRS7_CONFIG = " + json.dumps(script_cfg) + ";",
-        _read("fsrs7_core.js"),
-        _read("fsrs7_glue.js"),
+        *SCRIPT,
         END,
     ])
 
@@ -425,16 +428,22 @@ def _ignore_before(col, where=""):
     return {cid: dates[did] for cid, did in col.db.all(f"select id, {home} from cards {where}") if did in dates}
 
 
+def _share_of_deck(col, did):
+    """See _start_share. 1 for a preset with 90%."""
+    from .comparison import fill_6  # (imports this module)
+    anki = anki_options(col, did)
+    if abs(anki.sm2_retention - 0.9) <= 1e-4:
+        return 1.0
+    power = -1 / fill_6(anki.params)[20]
+    return (0.9 ** power - 1) / (anki.sm2_retention ** power - 1)
+
+
 def _start_share(col, where=""):
     """{card id: what Anki multiplies the first known interval with to get a stability} for
     presets whose "Historical retention" isn't 90%: with 80% an interval was too long for 90%."""
-    from .comparison import fill_6  # (imports this module)
-    home, share = "(case when odid then odid else did end)", {}
-    for did in col.db.list(f"select distinct {home} from cards {where}"):
-        anki = anki_options(col, did)
-        if abs(anki.sm2_retention - 0.9) > 1e-4:
-            power = -1 / fill_6(anki.params)[20]
-            share[did] = (0.9 ** power - 1) / (anki.sm2_retention ** power - 1)
+    home = "(case when odid then odid else did end)"
+    share = {did: _share_of_deck(col, did) for did in col.db.list(f"select distinct {home} from cards {where}")}
+    share = {did: x for did, x in share.items() if x != 1}
     if not share:
         return {}
     return {cid: share[did] for cid, did in col.db.all(f"select id, {home} from cards {where}") if did in share}
@@ -523,6 +532,29 @@ def _store_state(card, st, last_ms):
     return "changed"
 
 
+def own_state(col, card, h):
+    """The FSRS-7 state stored in a card whose history is incomplete (or None), if it belongs to
+    the last answer. FSRS-7 calculated it from what it knew then. The log only says when the card
+    was to come back, which is less: that interval could be for any desired retention."""
+    found = card_state(card)
+    if found is None or h and h["complete"]:
+        return None
+    last = col.db.all(
+        f"select id, type = 4 and factor = 0 from revlog where cid = ? and ({ANSWERED} or (type = 4 and factor = 0)) "
+        "order by id desc limit 2", card.id)
+    if not last or last[0][1] or not -2 <= last[0][0] / 1000 - found[1] <= STALE_SLACK_SECS:
+        return None
+    if len(last) > 1 and last[1][0] / 1000 >= found[1]:
+        return None
+    # more answers in the log than the card counted: two devices answered it before they synced
+    return found[0] if card.reps >= col.db.scalar(f"select count() from revlog where cid = ? and {ANSWERED}", card.id) else None
+
+
+def state_of(col, card, h, w):
+    """What FSRS-7 knows about a card after its last answer."""
+    return own_state(col, card, h) or history.replay(fsrs7, w, h)
+
+
 def fitting(data):
     """customData with an FSRS-7 state as text, with as many digits as Anki's limit of
     100 bytes leaves room for. None: with no digits at all."""
@@ -572,7 +604,7 @@ def planned_moves(col, cfg, progress=None):
         name, deck = decks.get(did) or ("", settings_for(cfg, ""))
         if cid in hists and deck.covered:
             h = hists[cid]
-            st = history.replay(fsrs7, deck.params, h)
+            st = history.replay(fsrs7, deck.params, h) if h["complete"] else state_of(col, col.get_card(cid), h, deck.params)
             due, ivl = fsrs7_date(cfg, deck, cid, st, h["revs"][-1][0], today, cutoff_ms)
             moves.append((name, cid in by_hand, old - today, old_ivl, due - today, ivl))
     return moves
@@ -630,8 +662,12 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None,
         deck = settings_for(cfg, name)
         if not deck.covered or not in_deck(name, within):
             continue
-        st, last = history.replay(fsrs7, deck.params, h), h["revs"][-1][0]
-        stored = _store_state(card, st, last)
+        st, last = own_state(col, card, h), h["revs"][-1][0]
+        if st is not None:
+            stored = "same"
+        else:
+            st = history.replay(fsrs7, deck.params, h)
+            stored = _store_state(card, st, last)
         if stored in ("changed", "dropped"):
             changed[cid] = card
         out.count += stored == "changed"
@@ -654,7 +690,8 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None,
 
     # cards whose history no longer counts (e.g. reset to new) lose stale states
     for card in cards_with_states(col):
-        if card.id not in hists and in_deck(deck_names.get(card.odid or card.did, ""), within) and strip_card_keys(card):
+        if (card.id not in hists and in_deck(deck_names.get(card.odid or card.did, ""), within)
+                and own_state(col, card, None) is None and strip_card_keys(card)):
             changed[card.id] = card
             out.count += 1
 
@@ -672,11 +709,12 @@ def check_collection(col, progress=None):
 
     Returns: problems [text], cards (compared), wrong (of those, how many would come
     back at a clearly different time), decks {name: learning, reviews, recall (sum over
-    them), early (reviews due before FSRS-7 would show them), retention, anki_retention}."""
+    them), early (reviews due before FSRS-7 would show them), retention, anki_retention},
+    only (not all decks are looked at), unknown (due cards without a usable history)."""
     cfg, now = get_config(col), time.time()
     today, cutoff = col.sched.today, col.sched.day_cutoff
     on = cfg["enabled"] and (installed_in_collection(col) or col.get_config(CONFIG_KEY, None) is not None)  # (or never switched on)
-    out = SimpleNamespace(problems=[], cards=0, wrong=0, missing=0, decks={}, enabled=on)
+    out = SimpleNamespace(problems=[], cards=0, wrong=0, missing=0, decks={}, enabled=on, only=cfg["onlyListedDecks"], unknown=0)
     problem = validate(cfg)
     if problem:
         out.problems.append(f"The settings can't be used: {problem}")
@@ -695,10 +733,15 @@ def check_collection(col, progress=None):
         home = card.odid or card.did
         name = names.get(home, "")
         deck = settings_for(cfg, name)
-        if h is None or not deck.covered:
+        if not deck.covered:
+            continue
+        learning = (card.queue == 1 and card.due <= now) or (card.queue == 3 and card.due <= today)
+        review = card.queue == 2 and card.due <= today
+        if h is None:
+            out.unknown += learning or review
             continue
         found, last = card_state(card), h["revs"][-1][0] / 1000
-        st = history.replay(fsrs7, deck.params, h)
+        st = state_of(col, card, h, deck.params)
         ivl = fsrs7.interval(deck.params, st, deck.retention)
         out.cards += 1
         if found is None:
@@ -706,8 +749,6 @@ def check_collection(col, progress=None):
         elif h["complete"]:
             stored = fsrs7.interval(deck.params, found[0], deck.retention)
             out.wrong += abs(stored - ivl) > max(0.5, 0.15 * ivl)
-        learning = (card.queue == 1 and card.due <= now) or (card.queue == 3 and card.due <= today)
-        review = card.queue == 2 and card.due <= today
         if not learning and not review:
             continue
         if home not in anki_retention:
@@ -794,7 +835,10 @@ def catch_up(col, cfg, since):
     """Right after an operation: the FSRS-7 states of cards that were answered or reset in it
     without the scheduling script. Becomes part of the operation's own undo step.
     `since`: newest log entry before it. Returns whether cards were changed."""
-    missed = missed_answers(col, col.db.list("select distinct cid from revlog where id > ?", since))
+    cids = col.db.list(f"select distinct cid from revlog where id > ? and ({ANSWERED} or (type = 4 and factor = 0))", since)
+    without = col.db.list("select id from cards where type != 0 and data not like '%s7%' and id in "
+                          f"({','.join(str(int(c)) for c in cids)})")  # e.g. new until now
+    missed = missed_answers(col, cids) | set(without)
     cards = cards_with_wrong_state(col, cfg, missed) if missed else []
     step = col.undo_status()
     if not cards or not step.undo:
@@ -843,9 +887,11 @@ def _nearly(found, st, last_ms):
             and abs(found[0][2] - st[2]) <= 0.1)
 
 
-def cards_with_wrong_state(col, cfg, cids):
+def cards_with_wrong_state(col, cfg, cids, outdated=()):
     """Those of `cids` whose FSRS-7 state isn't what their review history says, with
-    the right one filled in but not saved. No usable history: no state."""
+    the right one filled in but not saved. No usable history: no state.
+    `outdated`: cards whose stored state can't be right even if it belongs to their last
+    answer, because the parameters or the history changed (see own_state)."""
     hists = _histories_for(col, cids)
     deck_names = {d.id: d.name for d in col.decks.all_names_and_ids()}
     out = []
@@ -854,6 +900,8 @@ def cards_with_wrong_state(col, cfg, cids):
         try:
             card = col.get_card(cid)
         except Exception:
+            continue
+        if cid not in outdated and own_state(col, card, h) is not None:
             continue
         if h is None:
             if strip_card_keys(card):
@@ -868,26 +916,29 @@ def cards_with_wrong_state(col, cfg, cids):
     return out
 
 
-def restore_states(col, cfg, cids):
+def restore_states(col, cfg, cids, outdated=()):
     """Save the right FSRS-7 state for those of `cids` that have a wrong one. No undo
     entry: derived data."""
-    changed = cards_with_wrong_state(col, cfg, cids)
+    changed = cards_with_wrong_state(col, cfg, cids, outdated)
     return SimpleNamespace(changes=save_derived(col, changed), count=len(changed))
 
 
 def params_in_use(col, cfg):
-    """{card id: id of the parameters for it} for reviewed cards, "" where FSRS-7
-    isn't used."""
+    """{card id: id of what its state is calculated with} for reviewed cards, "" where
+    FSRS-7 isn't used."""
     kinds = {}
     for d in col.decks.all_names_and_ids():
         deck = settings_for(cfg, d.name)
-        kinds[d.id] = hashlib.sha1(json.dumps(deck.params).encode()).hexdigest()[:10] if deck.covered else ""
+        share = _share_of_deck(col, d.id) if deck.covered else 1
+        made_with = json.dumps(deck.params) + (f" {share:.4f}" if share != 1 else "")
+        kinds[d.id] = hashlib.sha1(made_with.encode()).hexdigest()[:10] if deck.covered else ""
     return {cid: kinds.get(did, "") for cid, did in col.db.all(
         "select id, (case when odid then odid else did end) from cards where type != 0")}
 
 
 def cards_to_repair(col, cfg, snapshot, thorough=False, skip=()):
-    """(cards whose FSRS-7 state must be compared with their history, new snapshot).
+    """(cards whose FSRS-7 state must be compared with their history, those of them whose
+    parameters or history changed, new snapshot).
 
     `snapshot`: log_snapshot.Snapshot from last time, or None the first time (then
     every card is compared).
@@ -896,7 +947,7 @@ def cards_to_repair(col, cfg, snapshot, thorough=False, skip=()):
     run, on two devices before a sync, or with parameters that have changed since.
     Otherwise only those that clearly have a state from before their last answer.
     `skip`: cards that couldn't get a state before."""
-    cids = set(missing_state_cids(col)) - set(skip)
+    cids, outdated = set(missing_state_cids(col)) - set(skip), set()
     ignore, params = ignore_dates(col), params_in_use(col, cfg)
     usn, scm = col.db.first("select usn, scm from col")
     if snapshot is None or snapshot.params is None:
@@ -908,12 +959,12 @@ def cards_to_repair(col, cfg, snapshot, thorough=False, skip=()):
         for cid, how in changed.items():
             if how == "undone" and _in_step(col, cid):
                 continue  # Anki's undo put the card's earlier state back too
-            cids.add(cid)
-        cids.update(c for c, kind in params.items() if kind and snapshot.params.get(c, kind) != kind)
+            outdated.add(cid)
+        outdated.update(c for c, kind in params.items() if kind and snapshot.params.get(c, kind) != kind)
         moved = [d for d in ignore.keys() | snapshot.ignore.keys() if ignore.get(d) != snapshot.ignore.get(d)]
         if moved:
             dids = ",".join(str(int(d)) for d in moved)
-            cids.update(col.db.list(
+            outdated.update(col.db.list(
                 f"select id from cards where type != 0 and (did in ({dids}) or odid in ({dids}))"))
         if thorough:
             cids |= new.answered | set(stale_state_cids(col))
@@ -926,7 +977,7 @@ def cards_to_repair(col, cfg, snapshot, thorough=False, skip=()):
         else:
             cids |= new.arrived | missed_answers(col, new.answered)
     new.ignore, new.params = ignore, params
-    return sorted(cids), new
+    return sorted(cids | outdated), outdated, new
 
 
 def _in_step(col, cid):
@@ -1074,7 +1125,7 @@ def card_fsrs7_info(col, card, cfg=None):
         "short": short,
         "difficulty": st[2],
         "retrievability": fsrs7.retrievability(w, elapsed, st),
-        "interval": min(fsrs7.interval(w, st, dr), deck.max_interval),
+        "interval": min(max(fsrs7.interval(w, st, dr), cfg["minLearningSecs"] / 86400), deck.max_interval),
         "retention": dr,
         "last_answer": t7,
     }
