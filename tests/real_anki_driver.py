@@ -317,7 +317,26 @@ def while_reviewing():
         check(mw.col.db.scalar("select count() from revlog where cid = ?", cid) == 1 and mw.col.get_card(cid).custom_data == ids["switched"],
               f"and is undone together with it ({name})")
         mw.moveToState("deckBrowser")
-        optimize_in_settings()
+        come_back()
+
+    def come_back():
+        """The only card comes straight back after Again: its question is shown once (it can play sound)."""
+        n = mw.col.new_note(mw.col.models.by_name("Basic")); n["Front"] = "only card"; mw.col.add_note(n, 1)
+        ahead, shown = mw.col.get_config("collapseTime"), []
+        mw.col.set_config("collapseTime", 86400)
+        gui_hooks.reviewer_did_show_question.append(lambda card: shown.append(card.id))
+
+        def again():
+            shown.clear()
+            mw.reviewer._showAnswer()
+            step(lambda: (mw.reviewer._answerCard(1), step(back, 1500)), 700)
+
+        def back():
+            check(shown == [n.cards()[0].id] and ops.card_state(n.cards()[0]) is not None, f"back after Again, shown once: {shown}")
+            mw.col.set_config("collapseTime", ahead)
+            mw.moveToState("deckBrowser")
+            optimize_in_settings()
+        step(lambda: (mw.moveToState("review"), step(again, 2500)), 500)
     step(lambda: (mw.moveToState("review"), step(lambda: seen(True, off), 3000)), 1500)
 
 

@@ -305,7 +305,7 @@ check({cid: ops.card_state(col.get_card(cid)) for cid in cids} == states_before,
 print("6. Helper Clear custom data: FSRS-7 states restored identically from the review history")
 
 # ------------------------------------------------------------------ 7. Remedy Hard misuse
-_, snapshot = ops.cards_to_repair(col, ops.get_config(col), None)
+_, _, snapshot = ops.cards_to_repair(col, ops.get_config(col), None)
 snapshot.params = {**snapshot.params}
 # an ordinary new review, and synced reviews with older ids, are not edits
 col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",
@@ -313,13 +313,13 @@ col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",
 card = col.get_card(cids[0])
 card.custom_data = json.dumps(dict(json.loads(card.custom_data), t7=int(time.time()) - 5), separators=(",", ":"))  # as the script does
 col.update_card(card)
-looked_at, snapshot = ops.cards_to_repair(col, ops.get_config(col), snapshot)
+looked_at, _, snapshot = ops.cards_to_repair(col, ops.get_config(col), snapshot)
 check(not looked_at and snapshot.answered == {cids[0]}, "a new review isn't an edit")
 hard = col.db.list("select id from revlog where ease = 2")
 check(len(hard) > 0, "fixture has Hard reviews")
 col.db.execute(f"UPDATE revlog SET ease = 1, usn = -1 WHERE id IN ({','.join(map(str, hard))})")  # Helper's SQL
 with_hard = set(col.db.list(f"select distinct cid from revlog where id in ({','.join(map(str, hard))})"))
-edited, _ = ops.cards_to_repair(col, ops.get_config(col), snapshot)
+edited, _, _ = ops.cards_to_repair(col, ops.get_config(col), snapshot)
 edited = set(edited)
 check(edited == with_hard and len(edited) < len(cids), f"exactly the remedied cards are recomputed: {len(edited)} of {len(cids)}")
 ops.restore_states(col, cfg, edited | {cids[0]})  # cids[0]: the answer added above
@@ -379,8 +379,22 @@ got = ops.card_state(col.get_card(cid))[0]
 check(all(abs(a - b) <= 1e-4 * max(1, abs(b)) for a, b in zip(got, replayed)), "repaired state = replay")
 print("9. answer made without the script: stale state detected, Helper uses the full history, upkeep repairs it")
 
+# Helper's option to leave cards alone whose interval nearly fits: it compares with Anki's own FSRS
+helper_config["reschedule_threshold"] = 0
+helper_compat.unpatch([HELPER_PKG])
+run_reschedule()  # on Anki's dates
+helper_compat.patch(lambda: col, [HELPER_PKG])
+anki_dates = len(fsrs7_mismatches())
+helper_config["reschedule_threshold"] = 0.2
+run_reschedule()
+left = [m for m in fsrs7_mismatches() if m[0] != cids[4]]  # (its date was set by hand: Helper keeps that)
+check(anki_dates > 5 and not left, f"all on FSRS-7's intervals: {anki_dates} -> {left[:3]}")
+helper_config["reschedule_threshold"] = 0
+print("   Helper's option “reschedule_threshold” doesn't keep cards on Anki's dates")
+
 helper_compat.unpatch([HELPER_PKG])
 check(not hasattr(resched.FSRS.fuzzed_next_interval, helper_compat.PATCHED), "unpatched")
+check(not hasattr(resched.reschedule_card, helper_compat.PATCHED), "unpatched")
 check(not hasattr(resched.write_custom_data, helper_compat.PATCHED), "unpatched")
 
 # a Helper update that changes what we hook into is left alone, not half-patched

@@ -9,6 +9,10 @@ DAY = 86400000
 FEW = 1000  # with fewer reviews, long intervals that nothing backs up aren't used
 
 
+class TooFew(ValueError):
+    pass
+
+
 def targets(cfg):
     """What can be optimized: first the shared parameters, then each listed deck."""
     shared = ("All decks without their own parameters" if any("params" in r for r in cfg["decks"])
@@ -61,20 +65,23 @@ def guess(params, cards, s, now=""):
 def train(col, cfg, deck, cancelled, show):
     """Fit the shared parameters (deck=None) or those of a listed deck.
 
-    cancelled() is asked at every step; show(used, done, total, seconds left) is
+    cancelled() is asked at every step, before and after them; show(used, done, total, seconds left) is
     called about four times a second, both in the background."""
     rule = None if deck is None else next(r for r in cfg["decks"] if r["deck"] == deck)
     start = (rule or {}).get("params") or cfg["params"]
     histories, limit = ops.training_histories(col, cfg, deck), int(cfg["optimizerMaxReviews"])
+    if cancelled():
+        raise optimizer.Cancelled()
     data = optimizer.build_dataset(histories, max_reviews=limit)
     n_items = sum(len(c[0]) - 1 for c in data)
     searched = any(ops.training_searches(col, cfg, deck))
     cards = [revs[:optimizer.MAX_SEQ_LEN] for revs in optimizer.usable(histories, limit)]
     used = described(cards, col.sched.day_cutoff, searched)
     if n_items < 400:
-        raise ValueError(f"Only {n_items} usable reviews; at least 400 are needed. " + (
+        raise TooFew(f"Only {n_items} usable reviews; at least 400 are needed. " + (
             "The search below the FSRS parameters in Deck Options picks the cards, and reviews of deleted cards don't count."
-            if searched else "Reviews of deleted and suspended cards don't count."))
+            if searched else "Reviews of deleted and suspended cards don't count.") + "\n\nUntil then, " + (
+            "FSRS-7's default parameters are fine." if list(start) == list(fsrs7.DEFAULT_PARAMETERS) else "your current parameters are kept."))
     began = shown = time.time()
 
     def progress(done, total):
@@ -101,6 +108,8 @@ def train(col, cfg, deck, cancelled, show):
                         f"they give {in_days(first_good(params, s))}.")
         elif first_good(params, s) >= 1.5 * first_good(start, s):
             doubt = guess(params, cards, s, f" instead of {in_days(first_good(start, s))}")
+    if cancelled():
+        raise optimizer.Cancelled()
     return SimpleNamespace(params=params, before=before, after=after, better=better, used=used, doubt=doubt, instead=instead,
                            same=all(abs(a - b) < 1e-4 for a, b in zip(params, start)))
 

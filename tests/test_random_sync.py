@@ -30,7 +30,7 @@ def wait(seconds):  # time.sleep doesn't work under faketime
 
 
 src = open(os.path.join(HERE, "test_sync_settings.py")).read()
-src = src[:src.index("def household(")].replace("range(15)", f"range({SEEDS})")
+src = src[:src.index("def household(")].replace("range(34)", f"range({SEEDS})")
 src = src.replace("time.sleep(", "wait(").replace("range(100)", "range(100000)")
 exec(compile(src, "test_sync_settings.py", "exec"))  # the devices and the sync server
 from anki.scheduler_pb2 import SchedulingStates  # noqa: E402

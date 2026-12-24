@@ -14,7 +14,7 @@ import os
 import random
 import time
 
-KEEP = 30  # ids to remember
+KEEP = 200  # ids to remember: a computer that stayed off for long should still know its place
 NOT_CONTENT = ("revision", "schemaVersion", "scriptVersion", "memoryRepairNeeded")
 
 

@@ -34,7 +34,7 @@ mw.state = "overview"
 folder = tempfile.mkdtemp()
 mw.col, mw.update_undo_actions, mw.on_sync_button_clicked = None, lambda: None, lambda: None
 mw.form = types.SimpleNamespace(menuTools=Q.QMenu())
-mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: None)
+mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: None, profiles=lambda: ["User 1"])
 mw.addonManager = types.SimpleNamespace(addonFromModule=lambda m: m, addon_meta=None, toggleEnabled=None,
                                         allAddons=lambda: [], addonsFolder=lambda m=None: folder)
 mw.progress = types.SimpleNamespace(want_cancel=lambda: False, update=lambda **k: None)

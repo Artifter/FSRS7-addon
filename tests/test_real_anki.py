@@ -41,6 +41,7 @@ from aqt.profiles import ProfileManager
 pm = ProfileManager(Path({str(base)!r}))
 pm.setupMeta()
 pm.meta["defaultLang"] = "en_US"
+pm.meta["check_for_updates"] = pm.meta["check_for_addon_updates"] = False
 pm.create("User 1")
 pm.db.execute("update profiles set data = ? where name = ?", pm._pickle(pm.meta), "_global")
 pm.db.commit()

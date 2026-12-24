@@ -51,7 +51,7 @@ Saved in the collection, so they sync. **Schedule with FSRS-7** off does the sam
 - **Own parameters:** list the deck, then pick it in *Adapt FSRS-7 to my memory* or in
   the Optimizer tab.
 - **"Ignore cards reviewed before"** in Deck Options is respected, for training and
-  for card states.
+  for card states. So is **"Historical retention"**, for cards whose first answers are missing.
 - **Shortest learning delay** (60 s) only matters while FSRS-7 chooses the learning
   delays. With that off, the learning and relearning steps in Deck Options apply.
 
@@ -71,14 +71,22 @@ with the log and replaces wrong ones: at startup, after each sync, after a chang
 settings and when you return to the deck list. It looks at cards that have no state,
 whose history was edited, that were answered or came in by sync since the last look, or
 that use other parameters now (changed in Settings or on another computer, or the card
-moved to another deck). For that it keeps a small file in `user_files` on that computer.
+moved to another deck, or "Historical retention" or the date to ignore reviews before
+changed). For that it keeps a small file in `user_files` on that computer.
 Undoing an answer needs no correction: Anki puts the card's earlier state back, and your
 undo history stays.
 
+The log of some cards doesn't start with learning: a new card that got a date by hand, or one
+learned before the date in "Ignore cards reviewed before". The state FSRS-7 calculated at the
+last answer then knows more than the log, so it stays. It is calculated from the log only if
+the parameters or the history changed, or if two devices answered the card before they synced.
+
 The script doesn't run for Anki's *Grade Now*, and a card that got a date after *Forget*
-still has its old state. The add-on corrects these right away, in the same undo step. It
-also opens the review screen again when the script changes, because Anki only reads the
-script when that screen opens.
+still has its old state. The add-on corrects these right away, in the same undo step.
+
+Anki only reads the script when the review screen opens. When the script changes, the add-on
+has Anki refresh that screen: at once after a change you make, otherwise when you return to
+its window. An answer never refreshes it, as Anki shows the next card itself.
 
 When two devices changed the same card, Anki keeps the copy with the newer
 modification time. These automatic writes therefore only move that time one second
@@ -89,7 +97,8 @@ undone, so sync your other devices before using them.
 A phone has only the script, so it can meet a card whose last answer was given where
 the script doesn't run (an app without custom scheduling). The script compares `t7` with the time of the
 last answer as Anki sees it and, if `t7` is more than two days older, starts from
-Anki's memory state instead. A missed answer less than two days after the stored one
+Anki's memory state instead (with own steps of several days, where Hard waits longer than
+the step, a little later). A missed answer less than two days after the stored one
 goes unnoticed until a computer with the add-on syncs.
 
 ## Moving cards to FSRS-7 dates (reschedule)
@@ -113,7 +122,8 @@ synced can therefore bring older settings back, or FSRS-7 itself after it was sw
 - **Noticing it:** every change gets an id, and the settings list the changes they are
   built on. Each computer keeps a copy in `user_files`. If a sync brings settings its
   copy is built on, they are older: the add-on restores the copy and offers to sync
-  again. If two computers made separate changes, it asks once which to keep.
+  again. If two computers made separate changes, it asks once which to keep. The second sync
+  waits until Anki has finished with media files, because until then Anki doesn't start one.
 - **Not causing it:** changes the add-on makes on its own (a new script after an update,
   card repairs) wait for the first successful sync after Anki starts. Without a sync
   account, or once you have studied anyway, they don't wait.
@@ -131,12 +141,14 @@ parameters too and leaves the card to Anki if they are damaged.
 ## Several computers
 The synced script carries a version number. A computer with an older add-on doesn't
 replace a newer script: it asks you to update, and until then only switching
-FSRS-7 off and removing it work there. Versions before 21 December 2026 don't know about this, so update every
+FSRS-7 off and removing it work there. If you delete the add-on, it says when another
+profile on that computer still uses it, because each profile has its own collection. Versions before 21 December 2026 don't know about this, so update every
 computer once.
 
 ## FSRS Helper
 Helper's Reschedule, Easy Days and Disperse siblings get FSRS-7's interval, and
-Helper then applies its own fuzz, balancing and limits. The add-on only connects if
+Helper then applies its own fuzz, balancing and limits. Its option `reschedule_threshold`
+compares with Anki's own FSRS, so it doesn't count for these cards. The add-on only connects if
 Helper's code looks as expected. Otherwise it leaves Helper alone and warns once.
 While FSRS-7 is off or was never switched on, Helper works as if the add-on weren't there.
 Most of Helper's functions need FSRS to be on in Deck Options; that is Helper's own rule.
@@ -223,7 +235,7 @@ parameters.
   400 answers in 30 days that are at least 5 percentage points off.
 - **What you know:** the sum of every studied card's chance of recall, suspended cards
   included. Earlier days are calculated for the cards that exist now. With more than 20,000
-  cards the graph uses a part of them, scaled to end at the exact number.
+  cards the graph uses 20,000 picked at random, scaled to end at the exact number.
 
 ## Insights and the main screen
 All of this only reads. `insights.py` calculates for the **Insights** tab in Settings

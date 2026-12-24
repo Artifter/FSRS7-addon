@@ -69,7 +69,7 @@ def html(col, now=None):
                     for t in grid(now, slots[-1], minutes) if 44 < x(t) <= wide)
     color = COLORS["seven"][theme_manager.night_mode]
     return (
-        f'<div id="fsrs7-coming-back" style="margin: 0.6em auto 1.2em;">'
+        f'<div id="fsrs7-coming-back" style="margin: 0.6em auto 1.2em; direction: ltr;">'
         f'<div style="margin-bottom: 0.3em;">{sentence(times)}</div>'
         f'<svg viewBox="0 0 {WIDE} {HIGH}" style="width: 100%; max-width: {WIDE}px; display: block; margin: auto;" fill="currentColor" font-size="11">'
         f'<path d="{path}V{base}Z" fill="{color}" fill-opacity="0.15"/>'

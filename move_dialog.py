@@ -25,11 +25,10 @@ def _text(text=""):
 
 
 class RescheduleDialog(QDialog):
-    def __init__(self, parent, cfg, sync_first):
+    def __init__(self, parent, cfg, sync_first, first=False):
         super().__init__(parent)
         self.setWindowTitle(names.MOVE)
-        self.setMinimumWidth(520)
-        self.moves, self.closed = None, False
+        self.moves, self.closed, self.first = None, False, first  # first: FSRS-7 was never switched on
         self.deck = QComboBox()
         self.deck.addItem(ALL)
         self.deck.setEnabled(False)
@@ -73,6 +72,7 @@ class RescheduleDialog(QDialog):
         lay.addWidget(self.summary)
         lay.addWidget(_text(sync_first))
         lay.addWidget(box)
+        self.setMinimumWidth(max(520, lay.totalMinimumSize().width()))  # more with a large font
         self.deck.currentIndexChanged.connect(lambda _: self.show_effect())
         self.keep_manual.toggled.connect(lambda _: self.show_effect())
         self.finished.connect(lambda _: setattr(self, "closed", True))
@@ -123,7 +123,8 @@ class RescheduleDialog(QDialog):
             cells[0].setText(f"{now:,}")
             cells[1].setText(f"{after:,}")
         if not out.cards:
-            text = "There are no review cards to move."
+            text = "There are no review cards to move." + (
+                f" To use FSRS-7 from now on, choose “{names.SWITCH_ON}”." if self.first else "")
         elif not out.earlier + out.later:
             text = "These cards already have their FSRS-7 dates."
         else:

@@ -66,7 +66,7 @@ mw.col = col
 mw.addonManager = FakeAddonManager()
 mw.form = types.SimpleNamespace(menuTools=QMenu())
 mw.update_undo_actions = lambda: None
-mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: None)  # no account
+mw.pm = types.SimpleNamespace(profile={}, name="User 1", sync_auth=lambda: None, profiles=lambda: ["User 1"])  # no account
 mw.progress = types.SimpleNamespace(want_cancel=lambda: False, update=lambda **k: None)
 mw.taskman = types.SimpleNamespace(run_on_main=lambda fn: fn())
 aqt.mw = mw
@@ -322,7 +322,7 @@ training.optimizer = real_optimizer
 
 # half percents in the check
 half = types.SimpleNamespace(reviews=20, learning=0, early=0, recall=18.0, retention=0.875, anki_retention=0.88)
-text = addon.check_report(types.SimpleNamespace(problems=[], cards=30, wrong=0, missing=0, enabled=True, decks={"A": half}))
+text = addon.check_report(types.SimpleNamespace(problems=[], only=False, unknown=0, cards=30, wrong=0, missing=0, enabled=True, decks={"A": half}))
 assert "about 90% of them now (your target: 87.5%)" in text and "Deck Options say 88% desired retention, but FSRS-7 uses the 87.5% from" in text, text
 
 # how many of the reviews were on the same day: counted again by the date, with Anki's days
@@ -887,6 +887,14 @@ col, mw.col = mine
 mw.col = col = someone = user(2, 150, 14)
 ops.save_settings(col, ops.get_config(col))
 ops.rebuild_states(col, ops.get_config(col))
+from aqt.qt import QMessageBox  # noqa: E402
+for button, key, says in ((QMessageBox.StandardButton.Save, None, True), (QMessageBox.StandardButton.Discard, None, False),
+                          (QMessageBox.StandardButton.Cancel, None, None), (None, Q.Qt.Key.Key_Escape, None), (None, Q.Qt.Key.Key_Return, True)):
+    def reply(button=button, key=key):
+        box = next(x for x in QApplication.topLevelWidgets() if isinstance(x, QMessageBox) and x.isVisible())
+        box.button(button).click() if button else QTest.keyClick(box, key)
+    Q.QTimer.singleShot(50, reply)
+    assert settings_module.ask_to_save(None) is says, (button, key)
 real_ask, real_accept_warning, asked = settings_module.askUser, settings_module.showWarning, []
 settings_module.showWarning = lambda text, **k: asked.append(text)
 opened, real_open = [], addon.dialogs.open
@@ -894,6 +902,7 @@ addon.dialogs.open = lambda name, *a, **k: opened.append((name, k["search"][0]))
 before = addon.get_config()
 for change, answer, saved, closes in (
         (None, None, False, True), (lambda d: d.retention.setValue(77), True, True, True), (lambda d: d.retention.setValue(66), False, False, True),
+        (lambda d: d.retention.setValue(66), None, False, False),
         (lambda d: d.params.setPlainText("1, 2"), True, False, False), (lambda d: d.params.setPlainText("x"), False, False, True),
         (lambda d: setattr(d.optimize, "running", True), False, False, False), (lambda d: setattr(d.optimize, "running", True), True, False, True)):
     def use(d):
@@ -915,9 +924,10 @@ for change, answer, saved, closes in (
     asked.clear()
     opened.clear()
     settings_module.askUser = lambda text, **k: (asked.append(text), answer)[1]
+    settings_module.ask_to_save = lambda parent: (asked.append("save?"), answer)[1]
     addon.SettingsDialog.exec = use
     addon.on_settings()
-    assert len(asked) == (0 if change is None else 1 if closes or answer is False else 2), (asked, answer)
+    assert len(asked) == (0 if change is None else 1 if closes or not answer else 2), (asked, answer)
     assert opened == ([("Browser", f"cid:{use.cards[0]}")] if closes else []), (opened, use.cards)
     assert (addon.get_config()["retention"] == 0.77) == saved, addon.get_config()["retention"]
     ops.save_settings(col, before)
@@ -1071,7 +1081,8 @@ save_in_settings(onlyListedDecks=True, decks=[{"deck": "Default"}])
 addon.run_upkeep(thorough=True)
 assert ops.card_state(col.get_card(in_exam)) is None and in_exam in addon._upkeep["skip"]
 save_in_settings(decks=[{"deck": "Default"}, {"deck": "Exam"}])
-assert ops.card_state(col.get_card(in_exam)) is not None and "1 card" in tips[-1], tips
+assert ops.card_state(col.get_card(in_exam)) is not None and "settings saved" in tips[-1], tips  # not replaced at once
+addon._upkeep["said"] = 0  # later
 # also when the change arrives from another computer
 card2 = review_card(exam)
 save_in_settings(decks=[{"deck": "Default"}])
@@ -1083,7 +1094,7 @@ save_in_settings(onlyListedDecks=False, decks=[])
 # changed parameters: every state is recomputed
 before = ops.card_state(col.get_card(card2))
 save_in_settings(params=own)
-assert "updated" in tips[-1] and ops.card_state(col.get_card(card2)) != before, tips
+assert ops.card_state(col.get_card(card2)) != before
 save_in_settings(params=list(ops.DEFAULT_CONFIG["params"]))
 
 # parameters changed while FSRS-7 is off: the states follow when it is switched on
@@ -1119,7 +1130,7 @@ broken = col.get_card(card2)
 kept, broken.custom_data = broken.custom_data, ""
 col.update_card(broken)
 addon.run_check()
-assert reports[-1].startswith("PROBLEMS\n1 cards have no FSRS-7 state yet."), reports[-1]
+assert reports[-1].startswith("PROBLEMS\n1 card without an FSRS-7 state."), reports[-1]
 broken.custom_data = kept
 col.update_card(broken)
 
@@ -1172,7 +1183,7 @@ assert numbers()[0][0] == due_now()
 told, others = numbers()[0][1], col.db.all("select * from cards where id != ? order by id", exam_card)
 addon.RescheduleDialog = lambda *a: d
 addon.run_reschedule()
-assert due_now() == told and "1 cards of “Law” moved" in results[-1] and f"overdue: {told} (" in results[-1], results[-1]
+assert due_now() == told and "1 card of “Law” moved to its FSRS-7 date" in results[-1] and f"overdue: {told} (" in results[-1], results[-1]
 assert col.db.all("select * from cards where id != ? order by id", exam_card) == others, "other decks stay as they are"
 open_move()
 waiting.pop()()
@@ -1298,13 +1309,14 @@ assert addon.is_on() and not ops.missing_state_cids(col)
 opened = []
 
 
-def move_to(state):
-    opened.append(state)
-    mw.reviewer._state_mutation_js = col.get_config(ops.SCRIPT_KEY)  # as Anki does
+def refresh_if_needed():  # as Anki does
+    if mw.reviewer._refresh_needed:
+        opened.append("review")
+        mw.reviewer._refresh_needed = None
 
 
-mw.state, mw.moveToState = "review", move_to
-mw.reviewer = types.SimpleNamespace(_state_mutation_js=col.get_config(ops.SCRIPT_KEY))
+mw.state, mw.isActiveWindow = "review", lambda: True
+mw.reviewer = types.SimpleNamespace(_state_mutation_js=col.get_config(ops.SCRIPT_KEY), _refresh_needed=None, refresh_if_needed=refresh_if_needed)
 for change, times in ((lambda: save_in_settings(maxInterval=50), 1), (lambda: save_in_settings(maxInterval=50), 0), (addon.on_pause, 1),
                       (lambda: (col.undo(), addon.on_undo(None)), 1), (addon.on_pause, 1), (addon.on_resume, 1),
                       (lambda: addon.on_operation(col.decks.rename(exam, "Exam 2"), None), 0), (lambda: save_in_settings(decks=[{"deck": "Exam 2", "retention": 0.8}]), 1),
@@ -1313,6 +1325,39 @@ for change, times in ((lambda: save_in_settings(maxInterval=50), 1), (lambda: sa
     opened.clear()
     change()
     assert opened == ["review"] * times and mw.reviewer._state_mutation_js == col.get_config(ops.SCRIPT_KEY), (opened, times)
+# another window has the focus: nothing plays sound in the background; Anki refreshes when its window is used again
+mw.isActiveWindow = lambda: False
+opened.clear()
+save_in_settings(maxInterval=77)
+assert opened == ["review"], "what you do yourself counts at once"
+opened.clear()
+col.set_config(ops.SCRIPT_KEY, "// from another computer\n" + col.get_config(ops.SCRIPT_KEY))
+addon.after_sync()
+assert not opened and mw.reviewer._refresh_needed is addon.RefreshNeeded.QUEUES
+refresh_if_needed()
+mw.isActiveWindow = lambda: True
+save_in_settings(maxInterval=36500)
+# during a sync, and while Anki puts another collection in place
+opened.clear()
+col.set_config(ops.SCRIPT_KEY, "// x\n" + col.get_config(ops.SCRIPT_KEY))
+addon._session["syncing"] = True
+addon.refresh_reviewer()
+addon._session["syncing"], mw.col = False, None
+addon.refresh_reviewer()
+mw.col = col
+assert not opened
+addon.refresh_reviewer()
+assert opened == ["review"]
+# the last learning card comes straight back: the script ran for the answer, the question isn't shown again
+quick = many[9]
+answer_with_state(quick)
+time.sleep(0.01)
+answer_with_state(quick)  # its state is from less than 2 s after the previous answer
+opened.clear()
+as_answered = col.get_card(quick).custom_data
+addon.on_operation(types.SimpleNamespace(deck=False, card=True, config=False), mw.reviewer)
+addon.on_operation(types.SimpleNamespace(deck=False, card=True, config=False), None)  # then e.g. a flag
+assert not opened and col.get_card(quick).custom_data == as_answered
 # Anki's "Grade Now" from the browser meanwhile: the script doesn't run for it
 answer_with_state(many[8])
 addon.on_operation(types.SimpleNamespace(deck=False, card=True, config=False), None)
@@ -1420,6 +1465,7 @@ addon._asked_about_copies = False
 addon.second_copy.others = lambda mgr, own: ([], True)  # the other copy is the better one: it asks, this one is quiet
 addon.check_copies()
 col.set_config(ops.CONFIG_KEY, dict(config, scriptVersion=999))
+col.set_config(ops.SCRIPT_KEY, newer)
 warned.clear()
 addon.reset_session()
 addon.settle_settings()
@@ -1427,6 +1473,7 @@ assert len(told) == 3 and not warned, (told, warned)
 addon.second_copy.others = lambda mgr, own: ([], False)
 addon.settle_settings()
 assert len(warned) == 1 and "an older copy" in warned[0], warned
+col.set_config(ops.SCRIPT_KEY, "")
 col.set_config(ops.CONFIG_KEY, dict(config, scriptVersion=ops.SCRIPT_VERSION))
 addon.second_copy.others, addon.second_copy.describe, addon.second_copy.switch_off = real_others, real_describe, real_off
 addon.askUser, addon.showInfo = lambda *a, **k: True, real_info
@@ -1577,5 +1624,124 @@ d = addon.SettingsDialog(None, dict(ops.DEFAULT_CONFIG, decks=[{"deck": long, "p
 widths += [d.minimumSizeHint().width(), d.optimize.target.minimumSizeHint().width()]
 assert max(widths) < 700, widths
 d.reject()
+
+# ------------------------------------------------------------------ large fonts: nothing is cut off
+normal = app.font()
+large = Q.QFont(normal)
+large.setPointSizeF(normal.pointSizeF() * 2.5)
+app.setFont(large)
+for w in (addon.ProgressDialog(None, addon.get_config()), addon.RescheduleDialog(None, addon.get_config(), "")):
+    w.show()
+    w.resize(100, 100)
+    app.processEvents()
+    assert w.width() >= w.layout().totalMinimumSize().width() > 520, w.width()
+    w.reject()
+plot = sys.modules["fsrs7_sync.charts"].Plot()
+high = Q.QFontMetricsF(plot.small()).height()
+assert plot.margins()[0] > high + 10 and plot.margins()[1] > high + 5
+one_line = plot.margins()[0]
+plot.show_graph(insights_tab.SimpleNamespace(
+    x=[0, 1], series=[charts.line(name, "seven", [0.5, 0.9]) for name in ("Chance to remember", "Long-term part", "Short-term part", "Desired retention")],
+    steps=[0, 1], low=0, high=1, form=charts.percent, ends=False))
+plot.resize(3000, 400)
+assert [line for *_, line in plot.legend()] == [0] * 4 and plot.area().top() == one_line
+plot.resize(300, 400)  # they need more lines, and the graph starts below those
+lines = plot.legend()[-1][2]
+assert lines and plot.area().top() >= 10 + (lines + 1) * high, (lines, plot.area())
+assert all(x + 22 + Q.QFontMetricsF(plot.small()).horizontalAdvance(s.name) <= 300 or x == plot.left() for s, x, _ in plot.legend())
+app.setFont(normal)
+
+# ------------------------------------------------------------------ deck names aren't HTML
+seen = []
+addon.utils = types.SimpleNamespace(**{k: (lambda text, k=k, **more: seen.append((k, text, more))) for k in ("askUser", "showInfo", "showWarning", "tooltip")})
+source = open(os.path.join(ADDON, "__init__.py")).read()
+fresh = {"utils": addon.utils, "mw": mw, "Qt": Q.Qt, "html": __import__("html")}
+exec(source[source.index("def askUser"):source.index("def tooltip")], fresh)
+fresh["showInfo"]("<b>Bio</b> & Co")
+fresh["showWarning"]("<b>Bio</b>")
+fresh["showInfo"]("<b>x</b>", textFormat="rich")
+fresh["askUser"]("<b>Bio</b> & Co\nmore")
+fresh["askUser"]("R&D: 3 < 4?")
+assert [(text, more.get("textFormat")) for _, text, more in seen] == [
+    ("<b>Bio</b> & Co", "plain"), ("<b>Bio</b>", "plain"), ("<b>x</b>", "rich"), ("&lt;b&gt;Bio&lt;/b&gt; &amp; Co<br>more", None), ("R&D: 3 < 4?", None)], seen
+
+# ------------------------------------------------------------------ other profiles on this computer
+seen.clear()
+mw.pm.profiles = lambda: ["User 1", "User 2", "Ünal", "New"]
+addon.showInfo = lambda text, **k: seen.append(text)
+addon.settings_record.save(addon._user_file("settings", "json", "User 2"), {"enabled": True, "retention": 0.9})
+addon.settings_record.save(addon._user_file("settings", "json", "Ünal"), {"enabled": False, "retention": 0.9})
+col.set_config(ops.SCRIPT_KEY, "")
+real_traces, addon._has_traces = addon._has_traces, lambda: False
+addon.on_addons_will_delete(None, ["fsrs7_sync"])
+addon.on_addons_will_delete(None, ["another"])
+assert len(seen) == 1 and "the profile “User 2”." in seen[0], seen
+addon.settings_record.save(addon._user_file("settings", "json", "User 2"), {"enabled": False, "removed": True})
+mw.addonManager.toggleEnabled("fsrs7_sync", False)
+assert len(seen) == 1, seen
+addon._has_traces = real_traces
+
+# ------------------------------------------------------------------ messages that fit the situation
+said, tips = [], []
+addon.showInfo = addon.showWarning = lambda text, **k: said.append(text)
+addon.tooltip = lambda text, **k: tips.append(text)
+col.remove_config(ops.CONFIG_KEY)
+col.set_config(ops.SCRIPT_KEY, "")
+addon.on_resume()
+assert tips[-1].startswith("FSRS-7 is on."), tips
+addon.apply_settings(dict(addon.get_config(), retention=0.88))
+assert tips[-1].startswith("FSRS-7 settings saved."), tips
+new = col.new_note(col.models.current())
+new["Front"] = "never seen"
+col.add_note(new, 1)
+for on in (True, False):
+    ops.save_settings(col, dict(ops.get_config(col), enabled=on))
+    addon.show_card_info(new.cards()[0])
+    assert "with its next answer" in said[-1] and "Repair" not in said[-1] and ("once FSRS-7 is on" in said[-1]) != on, said[-1]
+half = types.SimpleNamespace(learning=1, reviews=1, recall=1.6, early=1, retention=0.875, anki_retention=0.8)
+facts = dict(problems=[], cards=1, wrong=0, missing=0, unknown=0, only=False, decks={"A": half})
+report = addon.check_report(types.SimpleNamespace(**facts, enabled=True))
+assert "1 card compared" in report and "1 review, 1 learning" in report and "80% desired retention" in report and "Move my cards" in report, report
+report = addon.check_report(types.SimpleNamespace(**facts, enabled=False))
+assert "FSRS-7 is off" in report and not any(x in report for x in ("Deck Options", "brings them back", "Move my cards")), report
+report = addon.check_report(types.SimpleNamespace(**dict(facts, decks={}, only=True, unknown=2, cards=0), enabled=True))
+assert addon.names.ONLY in report and "Nothing." not in report and "2 cards without a review history" in report and "no studied cards" in report, report
+assert window.today(result(), True) == "No reviews yet today in the decks FSRS-7 is used for."
+p = addon.ProgressDialog(None, dict(addon.get_config(), onlyListedDecks=True))
+assert addon.names.ONLY in p.note.text()
+p.reject()
+
+# only some decks: cards due in the others aren't "nothing"
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, onlyListedDecks=True))
+out = ops.check_collection(col)
+assert out.only and not out.cards and not out.decks and not out.unknown
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
+c = new.cards()[0]
+c.type, c.queue, c.due, c.ivl, c.factor = 2, 2, col.sched.today - 1, 3, 2500  # e.g. imported without its reviews
+col.update_card(c)
+assert ops.check_collection(col).unknown == 1
+
+# optimizing while the comparison is on the screen
+d = addon.SettingsDialog(None, dict(ops.DEFAULT_CONFIG, decks=[{"deck": "Default"}]), ["Default"])
+looked = []
+d.comparison.refresh = lambda: looked.append(d.value()["params"])
+d.use_params(None, other)
+assert not looked, "nobody looks at it"
+d.tabs.setCurrentWidget(d.comparison)
+d.use_params(None, other)
+d.use_params("Default", other)
+assert len(looked) == 3 and [round(x, 3) for x in looked[-1]] == [round(x, 3) for x in other], len(looked)
+assert not d.add_button.isEnabled(), "every deck is listed"
+d.table.setCurrentCell(0, 0)
+d.remove_rule()
+assert d.add_button.isEnabled() and not d.table.wordWrap() and d.params.tabChangesFocus()
+d.params.setPlainText("; ".join(str(x) for x in other))
+assert d.value()["params"] == list(other)
+d.reject()
+
+# another profile's last answer
+addon._answers.update(status="Last answer: FSRS-7 ✓ (11:08)", failed=3)
+addon.reset_answers()
+assert addon._answers["status"] == "No card answered yet" and not addon._answers["failed"]
 assert not hidden, "errors behind clicks:\n" + "\n".join(hidden)
 print("UI OK")

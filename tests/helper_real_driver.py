@@ -25,7 +25,8 @@ def finish():
 
 
 sys.excepthook = lambda *e: R["errors"].append("".join(traceback.format_exception(*e))[-3000:])
-QTimer.singleShot(85000, lambda: (R["errors"].append("too slow; done: " + str([s["name"] for s in R["steps"]])), finish()))
+QTimer.singleShot(85000, lambda: (R["errors"].append(f"too slow; done: {[s['name'] for s in R['steps']]}, now: {doing}, {mw.state}, busy {busy[0]} {mw.progress.busy()}"), finish()))
+doing = []  # in the review screen
 
 
 def module(name=""):
@@ -116,6 +117,22 @@ def guarded(fn):
     except Exception:
         R["errors"].append(traceback.format_exc())
         finish()
+
+
+def ask_page(js, then):
+    """The review screen's answer. Asked again if it got lost because the page was just being replaced."""
+    got = []
+
+    def answer(x):
+        if not got:
+            got.append(x)
+            guarded(lambda: then(x))
+
+    def ask():
+        if not got:
+            mw.reviewer.web.evalWithCallback(js, answer)
+            QTimer.singleShot(2000, ask)
+    ask()
 
 
 def run_steps(steps, then):
@@ -261,6 +278,7 @@ def review(then):
             mw.moveToState("deckBrowser")
             return when_idle(then)
         cid, rating = todo.pop(0)
+        doing[:] = [len(todo), "open"]
         r = mw.reviewer
         # Anki decides which card comes next: hide the others for a moment
         others = [c for c in mw.col.find_cards("deck:Default") if c != cid]
@@ -270,25 +288,28 @@ def review(then):
         def shown(n=0):
             """Once the card is on the screen; nobody can answer it before."""
             def ready(there):
+                doing[1:] = ["waiting for the card", n, there, r._states_mutated, r.card and r.card.id == cid]
                 if there and r._states_mutated:
                     assert r.card.id == cid, (r.card.id, cid)
                     r._showAnswer()
                     return look()
                 assert n < 200, "the card isn't shown"
                 QTimer.singleShot(100, lambda: guarded(lambda: shown(n + 1)))
-            r.web.evalWithCallback("(document.getElementById('qa') || {innerText: ''}).innerText.trim() !== ''", lambda x: guarded(lambda: ready(x)))
+            ask_page("(document.getElementById('qa') || {innerText: ''}).innerText.trim() !== ''", ready)
 
         def look(n=0):
             js = """(() => { const box = e => { if (!e) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom, e.textContent.trim()]; };
                     return JSON.stringify([box(document.getElementById('FSRS_status')), box(document.getElementById('fsrs7-sync-label'))]); })()"""
 
             def seen(x):
+                doing[1:] = ["waiting for the displays", n, x]
                 if json.loads(x)[0] or n > 60:
                     return press(json.loads(x))
                 QTimer.singleShot(100, lambda: guarded(lambda: look(n + 1)))
-            r.web.evalWithCallback(js, lambda x: guarded(lambda: seen(x)))
+            ask_page(js, seen)
 
         def press(boxes):
+            doing[1:] = ["answered"]
             said.clear()
             r._answerCard(rating)
             when_idle(lambda: noted(boxes))

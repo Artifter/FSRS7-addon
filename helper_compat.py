@@ -116,12 +116,38 @@ def patch(get_col, addon_dirs, log=None):
 
             setattr(patched_get_due_range, PATCHED, get_due_range)
             disperse.get_due_range = patched_get_due_range
+        card_fn = getattr(resched, "reschedule_card", None)
+        if (_params(card_fn) or [])[:2] == ["cid", "fsrs"] and not hasattr(card_fn, PATCHED):
+            resched.reschedule_card = _always(card_fn, get_col)
         for name in _writers(pkg):
             write = sys.modules[name].write_custom_data
             if not hasattr(write, PATCHED):
                 sys.modules[name].write_custom_data = _roomy(write)
         patched.append(pkg)
     return patched
+
+
+def _always(reschedule_card, get_col):
+    """Helper's option `reschedule_threshold` leaves cards alone whose interval nearly fits Anki's
+    own FSRS. That says nothing about FSRS-7, so it doesn't count for cards FSRS-7 schedules."""
+    def always(cid, fsrs, *args, **kwargs):
+        threshold = getattr(fsrs, "reschedule_threshold", 0)
+        try:
+            if threshold > 0:
+                col = get_col()
+                cfg = _active_settings(col)
+                if cfg is not None and ops.card_fsrs7_interval(col, col.get_card(cid), cfg) is not None:
+                    fsrs.reschedule_threshold = 0
+        except Exception:  # never break Helper
+            pass
+        try:
+            return reschedule_card(cid, fsrs, *args, **kwargs)
+        finally:
+            if threshold:
+                fsrs.reschedule_threshold = threshold
+
+    setattr(always, PATCHED, reschedule_card)
+    return always
 
 
 def _writers(pkg):
@@ -156,6 +182,10 @@ def unpatch(addon_dirs):
         original = getattr(cls.fuzzed_next_interval, PATCHED, None)
         if original is not None:
             cls.fuzzed_next_interval = original
+        resched = sys.modules[f"{pkg}.schedule.reschedule"]
+        original = getattr(getattr(resched, "reschedule_card", None), PATCHED, None)
+        if original is not None:
+            resched.reschedule_card = original
         disperse = sys.modules.get(f"{pkg}.schedule.disperse_siblings")
         original = getattr(getattr(disperse, "get_due_range", None), PATCHED, None)
         if original is not None:

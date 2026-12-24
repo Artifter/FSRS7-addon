@@ -180,16 +180,17 @@ def fit(widget):
 # ---------------------------------------------------------------- drawing
 
 class Plot(QWidget):
-    LEFT, RIGHT, TOP, BOTTOM = 46, 20, 34, 26
+    LEFT, RIGHT = 46, 20
 
     def __init__(self):
         super().__init__()
         self.graph, self.message, self.at = None, "", None
+        self.place = None  # see area
         self.setMouseTracking(True)
         self.setMinimumHeight(230)
 
     def show_graph(self, graph):
-        self.graph, self.message, self.at = graph, "", None
+        self.graph, self.message, self.at, self.place = graph, "", None, None
         self.update()
 
     def show_message(self, text):
@@ -206,13 +207,25 @@ class Plot(QWidget):
         wide = QFontMetricsF(self.small()).horizontalAdvance
         return max(self.LEFT, max((wide(self.graph.form(y)) for y in self.graph.steps), default=0) + 10)
 
+    def margins(self):
+        """Room above for the legend and below for the axis, also with a large font."""
+        high = QFontMetricsF(self.small()).height()
+        more = self.legend()[-1][2] if self.graph else 0  # lines of the legend
+        return max(34, high + 18) + more * high, max(26, high + 10)
+
     def area(self):
-        g, right = self.graph, self.RIGHT
+        """Where the lines go. Asked for every point, so it's calculated once for a graph, size and font."""
+        now = id(self.graph), self.width(), self.height(), self.font().key()
+        if self.place is None or self.place[0] != now:
+            self.place = now, self.measure()
+        return self.place[1]
+
+    def measure(self):
+        g, right, (top, bottom) = self.graph, self.RIGHT, self.margins()
         if g.ends:
             wide = QFontMetricsF(self.small()).horizontalAdvance
             right += max(36, max(wide(g.form(s.values[-1])) for s in g.series) - 9)
-        return QRectF(self.left(), self.TOP, max(1, self.width() - self.left() - right),
-                      max(1, self.height() - self.TOP - self.BOTTOM))
+        return QRectF(self.left(), top, max(1, self.width() - self.left() - right), max(1, self.height() - top - bottom))
 
     def px(self, x):
         g, a = self.graph, self.area()
@@ -227,6 +240,7 @@ class Plot(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setLayoutDirection(Qt.LayoutDirection.LeftToRight)  # the texts are English in every language
         ink = self.palette().color(QPalette.ColorRole.WindowText)
         surface = self.palette().color(QPalette.ColorRole.Window)
         soft, grid = QColor(ink), QColor(ink)
@@ -291,12 +305,20 @@ class Plot(QWidget):
                 p.drawEllipse(q, size, size)
                 p.setBrush(Qt.BrushStyle.NoBrush)
 
-    def draw_legend(self, p, ink, surface, high):
-        x, y = self.area().left(), 10.0
+    def legend(self):
+        """(series, x, line) for the names above the graph; what doesn't fit goes on another line."""
+        wide, start, line, out = QFontMetricsF(self.small()).horizontalAdvance, self.left(), 0, []
+        x = start
         for s in self.graph.series:
-            wide = 22 + p.fontMetrics().horizontalAdvance(s.name)
-            if x + wide > self.width() and x > self.area().left():
-                x, y = self.area().left(), y + high  # a second line
+            if x > start and x + 22 + wide(s.name) > self.width():
+                x, line = start, line + 1
+            out.append((s, x, line))
+            x += 40 + wide(s.name)
+        return out
+
+    def draw_legend(self, p, ink, surface, high):
+        for s, x, line in self.legend():
+            y = max(10.0, high / 2 + 2) + line * high
             if s.dots:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(self.color(s, ink))
@@ -307,7 +329,6 @@ class Plot(QWidget):
                 p.drawLine(QPointF(x, y), QPointF(x + 16, y))
             p.setPen(ink)
             p.drawText(QPointF(x + 22, y + p.fontMetrics().ascent() / 2 - 1), s.name)
-            x += wide + 18
 
     def draw_ends(self, p, ink, high):
         g = self.graph
