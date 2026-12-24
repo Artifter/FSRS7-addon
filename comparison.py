@@ -90,8 +90,9 @@ def start_6(w, hist, sm2_retention):
 
 
 def day_gaps(ids, cutoff):
-    """Whole days between answers as Anki counts them: by the start of its day."""
-    ago = [int((cutoff - rid // 1000) // DAY) for rid in ids]
+    """Whole days between answers as Anki counts them: by the start of its day. Answers from
+    the future (a clock was wrong) count as today's."""
+    ago = [max(0, int((cutoff - rid // 1000) // DAY)) for rid in ids]
     return [0] + [a - b for a, b in zip(ago, ago[1:])]
 
 

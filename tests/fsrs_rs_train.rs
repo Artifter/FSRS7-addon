@@ -8,6 +8,10 @@
 // `train_fsrs7_windowed` shortcut in `train` and make `WindowedFSRSBatch::grad` return
 // `crate::analytic_v7::windowed_loss_and_grad(w, &self.t_historys, &self.r_historys, &self.labels,
 // &weights, self.seq_len, self.batch_size).1`.
+//
+// tests/fsrs_rs_trained.json (many batches) comes from the same build, which also printed each
+// `order` after `order.shuffle(&mut rng)` in `run_epochs`. The reviews are those of `user(...)` in
+// tests/test_optimizer.py.
 use fsrs::{ComputeParametersInput, ComputeParametersVersion, FSRSItem, FSRSReview, compute_parameters};
 fn main() {
     let path = std::env::args().nth(1).unwrap();

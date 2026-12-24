@@ -14,6 +14,7 @@ Anki's own FSRS uses:
 """
 
 LEARN, REVIEW, RELEARN, FILTERED, MANUAL, RESCHEDULED = range(6)
+RATINGS = (1, 2, 3, 4)  # anything else in a damaged log isn't an answer
 MS_PER_DAY = 86_400_000
 
 
@@ -29,7 +30,7 @@ def _select(entries, ignore_before=0):
         rid, ease, rtype, ivl, factor = entries[idx]
         if rtype == FILTERED and factor == 0:  # cramming
             continue
-        graded = ease > 0
+        graded = ease in RATINGS
         interday = ivl >= 1 or ivl <= -86400
         if graded and interday and rid > ignore_before:
             first_graded_interday = idx
@@ -56,7 +57,7 @@ def _select(entries, ignore_before=0):
         complete = False
     else:
         return None
-    graded = [e for e in entries[start:] if e[1] > 0 and not (e[2] == FILTERED and e[4] == 0)]
+    graded = [e for e in entries[start:] if e[1] in RATINGS and not (e[2] == FILTERED and e[4] == 0)]
     return (graded, complete) if graded else None
 
 

@@ -20,7 +20,9 @@ d069258 on 13 December 2026):
   (recency weights 0.25 + 0.75 * x ** 3).
 
 The random batch order differs from fsrs-rs's, so with more than one batch the
-results are close but not identical.
+results are close but not identical. With the same order they are, except that a
+parameter exactly at its bound keeps its gradient here: fsrs-rs loses it by
+rounding (tests/test_optimizer.py).
 """
 import math
 import random
