@@ -225,15 +225,17 @@ class OptimizePanel(QWidget):
                 success=finished).failure(failed).run_in_background()
 
     def finish(self, deck, name, result):
+        question = training.question(result)
         if result.same:
             self.say(training.up_to_date(result))
-        elif not result.better and not askUser(training.use_anyway(result), parent=self.window(), defaultno=True):
+        elif question and not askUser(question, parent=self.window(), defaultno=True):
             self.say("Your current parameters were kept.")
         elif not self.use(deck, result.params):
             self.say(f"“{name}” isn't listed under Decks any more, so nothing was changed.")
         else:
-            self.say(f"New parameters for “{name}” from {result.used}. Log loss {result.before:.4f} → "
-                     f"{result.after:.4f}, lower is better. Press Save to use them. Cards that are already "
+            self.say((f"Optimized on {result.used}. {result.instead}" if result.instead else
+                      f"New parameters for “{name}” from {result.used}. Log loss {result.before:.4f} → "
+                      f"{result.after:.4f}, lower is better.") + " Press Save to use them. Cards that are already "
                      "scheduled keep their dates.")
 
 

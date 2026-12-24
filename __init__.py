@@ -123,7 +123,8 @@ def on_optimize():
         if res.same:
             showInfo(training.up_to_date(res))
             return
-        if not res.better and not askUser(training.use_anyway(res), defaultno=True):
+        question = training.question(res)
+        if question and not askUser(question, defaultno=True):
             return
         cfg2 = get_config()
         if deck is None:
@@ -134,8 +135,10 @@ def on_optimize():
                     r["params"] = res.params
         ops.save_settings(mw.col, cfg2)
         remember_settings()
-        showInfo(f"New FSRS-7 parameters saved for {target}, from {res.used}. Log loss {res.before:.4f} → {res.after:.4f}, "
-                 f"lower is better.\n\nYour next answers use them. Cards that are already scheduled keep their "
+        showInfo((f"Optimized on {res.used}. {res.instead} They are saved for {target}." if res.instead else
+                  f"New FSRS-7 parameters saved for {target}, from {res.used}. Log loss {res.before:.4f} → {res.after:.4f}, "
+                  "lower is better.") +
+                 f"\n\nYour next answers use them. Cards that are already scheduled keep their "
                  f"dates. To move them too, use “{names.MOVE}”.")
         run_upkeep(thorough=True)  # the cards' states follow the parameters
 

@@ -164,6 +164,16 @@ It needs 400 reviews; Anki has no such limit. With fewer, new parameters usually
 reviews that weren't trained on worse than the default ones do, and the comparison after
 training can't show that, because it uses the same reviews.
 
+Also with more, reviews can say little about long intervals: if you remembered nearly every
+card within a few days, months fit as well as weeks. So it looks at the interval after a
+first Good. If that is at least a week and 1.5 times that of the default parameters, 20
+cards must back it up: they waited at least half that long after a first Good, or were
+forgotten before that (after at least half a day). If not, then
+
+- with fewer than 1,000 reviews the default parameters are used and the message says why;
+  your current ones stay if they pass this test and fit these reviews better;
+- with more it asks first, unless your current parameters already give such intervals.
+
 The number of reviews it shows leaves out the first answer of every card. Same-day reviews
 in it are those on the same Anki day as the answer before, not within 24 hours.
 

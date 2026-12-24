@@ -270,7 +270,8 @@ other = [round(x, 4) for x in real_optimizer.clip([x * 1.1 for x in current])]
 for answer in (False, True):
     seen, questions = {}, []
     training.optimizer = types.SimpleNamespace(
-        Cancelled=real_optimizer.Cancelled, build_dataset=lambda h, max_reviews: [([3] * 500,)], usable=lambda h, limit: [], MAX_SEQ_LEN=1024,
+        Cancelled=real_optimizer.Cancelled, build_dataset=lambda h, max_reviews: [([3] * 1200,)], usable=lambda h, limit: [], MAX_SEQ_LEN=1024,
+        evaluate=lambda w, data: 0.3,
         optimize=lambda data, **k: seen.update(k) or (other, 0.3, 0.31, False))
     addon.askUser = lambda text, **k: questions.append((text, k)) or answer
     addon.on_optimize()
@@ -280,6 +281,25 @@ for answer in (False, True):
         w, h = other, ops.read_histories(col)[card.id]
         want = sys.modules["fsrs7_sync.history"].replay(sys.modules["fsrs7_sync.fsrs7"], w, h)
         assert abs(ops.card_state(col.get_card(card.id))[0][0] / want[0] - 1) < 0.01
+# better ones that send new cards far away, which no card shows to be right: asks first
+far = [round(x, 4) for x in real_optimizer.clip([*current[:2], current[2] * 4, *current[3:]])]
+ops.save_settings(col, dict(ops.get_config(col), params=current))
+training.optimizer.optimize = lambda data, **k: (far, 0.3, 0.2, True)
+for answer in (False, True):
+    questions = []
+    addon.askUser = lambda text, **k: questions.append((text, k)) or answer
+    addon.on_optimize()
+    assert len(questions) == 1 and questions[0][1].get("defaultno") and "so this is a guess." in questions[0][0], questions
+    assert ops.get_config(col)["params"] == (far if answer else current)
+# with few reviews the default ones, without a question, and it says why
+training.optimizer.build_dataset = lambda h, max_reviews: [([3] * 500,)]
+told, addon.askUser, addon.showInfo = [], lambda text, **k: 1 / 0, lambda text, **k: told.append(text)
+addon.on_optimize()
+assert ops.get_config(col)["params"] == ops.DEFAULT_CONFIG["params"] and "so this is a guess. With so few reviews, the default parameters" in told[0], told
+addon.on_optimize()
+assert ops.get_config(col)["params"] == ops.DEFAULT_CONFIG["params"] and told[1].startswith("Nothing was changed."), told
+ops.save_settings(col, dict(ops.get_config(col), params=other))
+training.optimizer.build_dataset = lambda h, max_reviews: [([3] * 1200,)]
 # the same parameters again: says so, asks and changes nothing
 told, addon.showInfo = [], lambda text, **k: told.append(text)
 addon.askUser = lambda text, **k: 1 / 0
@@ -489,7 +509,7 @@ class Job(SyncQuery):
 
 settings_module.QueryOp = Job
 trained = types.SimpleNamespace(params=[round(x + 0.02, 4) for x in ops.DEFAULT_CONFIG["params"]], before=0.4, after=0.35, better=True,
-                                same=False, used="500 reviews of 90 cards (including 120 same-day reviews)")
+                                same=False, used="500 reviews of 90 cards (including 120 same-day reviews)", doubt="", instead="")
 real_train, seen_there = training.train, []
 
 
@@ -546,11 +566,30 @@ for answer in (False, True):
     panel.button.click()
     jobs.pop()()
     assert d.value()["params"] == (trained.params if answer else own) and asked_there[-1] == {"parent": d, "defaultno": True}
+# better, but with long intervals nobody has tried: asks too, and says it when they stay the same
+trained.better, trained.doubt = True, "New cards would come back after 95 days."
+for answer in (False, True):
+    settings_module.askUser = lambda text, **k: asked_there.append((text, k)) or answer
+    d.params.setPlainText(json.dumps(own))
+    panel.button.click()
+    jobs.pop()()
+    assert d.value()["params"] == (trained.params if answer else own) and asked_there[-1][1] == {"parent": d, "defaultno": True}
+    assert "after 95 days." in asked_there[-1][0] and ("New parameters" if answer else "were kept") in panel.status.text(), panel.status.text()
 settings_module.askUser = lambda *a, **k: 1 / 0
+# too few reviews for that: the default ones, without a question
+trained.better, trained.instead = False, "95 days would be a guess, so the default parameters are used instead."
+d.params.setPlainText(json.dumps(own))
+panel.button.click()
+jobs.pop()()
+assert d.value()["params"] == trained.params and "Optimized on 500 reviews" in panel.status.text() and trained.instead + " Press Save" in panel.status.text()
 trained.same = True
 panel.button.click()
 jobs.pop()()
-assert "up to date" in panel.status.text()
+assert panel.status.text().startswith("Nothing was changed.") and panel.status.text().endswith(trained.instead)
+trained.instead = ""
+panel.button.click()
+jobs.pop()()
+assert "up to date" in panel.status.text() and panel.status.text().endswith("the same ones again.")
 training.train = real_train
 panel.button.click()
 jobs.pop()()
