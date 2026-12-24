@@ -11,6 +11,7 @@ from aqt.qt import (
 from . import collection_ops as ops
 from . import names
 from .charts import fit
+from .pick import narrow
 
 ALL = "All decks"
 ROWS = ["Due today, with overdue cards", "Due within 7 days", "Due within 30 days"]  # as ops.HORIZONS
@@ -32,11 +33,7 @@ class RescheduleDialog(QDialog):
         self.deck = QComboBox()
         self.deck.addItem(ALL)
         self.deck.setEnabled(False)
-        self.deck.setMaxVisibleItems(20)
-        # long deck names don't widen the window
-        self.deck.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.deck.setMinimumContentsLength(30)
-        self.deck.view().setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        narrow(self.deck)
         self.keep_manual = QCheckBox("Keep dates I set by hand (Set due date)")
         self.summary = _text("Calculating what would change…")
 

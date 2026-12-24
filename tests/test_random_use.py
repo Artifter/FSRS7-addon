@@ -37,6 +37,7 @@ W = [0.1104, 2.2395, 3.9221, 11.7841, 6.1686, 0.6457, 3.6807, 1.9795, 0.0, 1.382
 done = collections.Counter()
 
 mw = QMainWindow()
+mw.state = "deckBrowser"
 folder = tempfile.mkdtemp()
 mw.col, mw.update_undo_actions, mw.on_sync_button_clicked = None, lambda: None, lambda: None
 mw.form = types.SimpleNamespace(menuTools=QMenu())
@@ -103,7 +104,7 @@ class World:
 
     def changed(self, changes=None):
         """What Anki's hooks tell the add-on after an operation."""
-        addon.on_operation(types.SimpleNamespace(deck=True), None)
+        addon.on_operation(types.SimpleNamespace(deck=True, card=True, config=True), None)
 
     # ---------------------------------------------------------------- time
     def wait(self, ticks):
@@ -211,7 +212,7 @@ class World:
 
     def card_action(self):
         cid = self.pick()
-        what = self.rng.choice(["reset", "due", "suspend", "bury", "restore", "remove", "add", "move", "move"])
+        what = self.rng.choice(["reset", "due", "suspend", "bury", "restore", "remove", "add", "grade", "grade", "move", "move"])
         sched = self.col.sched
         if what == "reset":
             sched.schedule_cards_as_new([cid])
@@ -230,6 +231,13 @@ class World:
             self.col.set_deck([cid], self.rng.choice(self.decks))
         elif what == "add":
             self.add()
+        elif what == "grade":  # Anki's Grade Now: the script doesn't run
+            self.col._backend.grade_now(card_ids=[cid], rating=self.rng.randrange(4))
+            self.changed()
+            cfg, card = addon.get_config(), self.col.get_card(cid)
+            if addon.is_on() and ops.settings_for(cfg, self.col.decks.name(card.odid or card.did)).covered and ops.card_state(card):
+                assert not ops.cards_with_wrong_state(self.col, cfg, [cid]), f"Grade Now counts at once: {card.custom_data}"
+                done["graded"] += 1
         self.changed()
 
     def filtered(self):

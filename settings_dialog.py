@@ -3,7 +3,7 @@ import aqt
 from aqt.operations import QueryOp
 from aqt.qt import (
     QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QEvent, QFormLayout,
-    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, Qt, QTableWidget,
+    QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, Qt, QTableWidget,
     QTableWidgetItem, QTabWidget, QTimer, QVBoxLayout, QWidget,
 )
 from aqt.utils import askUser, showWarning
@@ -11,6 +11,7 @@ from aqt.utils import askUser, showWarning
 from . import collection_ops as ops
 from . import training
 from .charts import ComparisonTab
+from .pick import narrow, pick
 
 SHARED = "Same as all"
 COL_DECK, COL_RETENTION, COL_MAX, COL_PARAMS = range(4)
@@ -148,6 +149,7 @@ class OptimizePanel(QWidget):
         self.settings, self.use, self.busy = settings, use, busy
         self.run, self.running = 0, False
         self.target, self.button = _Choice(), QPushButton("Optimize")
+        narrow(self.target)
         self.button.setAutoDefault(False)
         self.button.clicked.connect(lambda _=False: self.stop("Stopped. Nothing was changed.") if self.running
                                     else self.start())
@@ -367,7 +369,7 @@ class SettingsDialog(QDialog):
 
     def ask_deck(self):
         free = [n for n in self.deck_names if n not in [r["deck"] for r in self.rules]]
-        name, ok = QInputDialog.getItem(self, "Add deck", "Deck (subdecks are included):", free, 0, False)
+        name, ok = pick(self, "Add deck", "Deck (subdecks are included):", free)
         if ok and name:
             self.add_rule({"deck": name})
             self.follow_shared()

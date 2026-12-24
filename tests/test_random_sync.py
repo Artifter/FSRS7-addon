@@ -120,7 +120,7 @@ def play(user, seed):
             did = rng.choice(decks[1:])
             d.col.decks.rename(did, rng.choice(["", "A::", "C::"]) + f"D{rng.randrange(10 ** 5)}")
             if addon:
-                addon.on_operation(types.SimpleNamespace(deck=True), None)
+                addon.on_operation(types.SimpleNamespace(deck=True, card=True, config=True), None)
         elif addon and what == "settings":
             own = [round(x * rng.uniform(0.8, 1.2), 4) for x in w]
             own[14] = own[22] = 1.0

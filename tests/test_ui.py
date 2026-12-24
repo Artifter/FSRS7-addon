@@ -61,6 +61,7 @@ class FakeAddonManager:
 
 
 mw = QMainWindow()  # stands in for Anki's main window
+mw.state = "deckBrowser"
 mw.col = col
 mw.addonManager = FakeAddonManager()
 mw.form = types.SimpleNamespace(menuTools=QMenu())
@@ -219,14 +220,16 @@ assert ops.card_state(col.get_card(card.id)) == good and "1 card." in tips[-1], 
 now_ms = int(__import__("time").time() * 1000)
 col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",  # answered without the script
                now_ms, card.id, -1, 3, 9, 5, 2500, 5000, 1)
+tips.clear()
 addon.run_upkeep()
-assert ops.card_state(col.get_card(card.id)) == good, "the quick check leaves stale states alone"
+seen = ops.card_state(col.get_card(card.id))
+assert seen[1] == now_ms // 1000 and seen != good and tips, "the quick check notices it"
 col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",  # a synced review, older id
                now_ms - 3 * 3600 * 1000, card.id, -1, 3, 9, 5, 2500, 5000, 1)
 tips.clear()
 addon.after_sync()
 fresh = ops.card_state(col.get_card(card.id))
-assert fresh[1] == now_ms // 1000 and fresh != good and tips, fresh
+assert fresh[1] == now_ms // 1000 and fresh != seen and tips, fresh
 
 col.db.execute("update revlog set ease = 4 where id = ?", now_ms)  # history edited
 tips.clear()
@@ -265,7 +268,7 @@ assert col.db.scalar("select mod from cards where id = ?", card.id) == mod_befor
 # optimizing: parameters that don't predict better are only used if the user says so
 training = addon.training
 real_optimizer, current = training.optimizer, ops.get_config(col)["params"]
-addon.QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (a[3][0], True))
+addon.pick = lambda *a, **k: (a[3][0], True)
 other = [round(x, 4) for x in real_optimizer.clip([x * 1.1 for x in current])]
 for answer in (False, True):
     seen, questions = {}, []
@@ -359,7 +362,7 @@ for change, first in (({}, "All decks"), ({"onlyListedDecks": True, "decks": [{"
                       ({"decks": [{"deck": "Default", "params": current}]}, "All decks without their own parameters")):
     ops.save_settings(col, dict(ops.get_config(col), **change))
     offered = []
-    addon.QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (offered.extend(a[3]), (None, False))[1])
+    addon.pick = lambda *a, **k: (offered.extend(a[3]), (None, False))[1]
     addon.on_optimize()
     assert offered[0] == first and offered[1:] == [r["deck"] for r in change.get("decks", [])], offered
 ops.save_settings(col, dict(ops.get_config(col), onlyListedDecks=False, decks=[]))
@@ -401,8 +404,7 @@ d.drop_params()
 d.table.selectRow(1)
 d.remove_rule()
 settings_module = sys.modules["fsrs7_sync.settings_dialog"]
-settings_module.QInputDialog = types.SimpleNamespace(
-    getItem=lambda *a, **k: (next(n for n in a[3] if n == "Default"), True))  # Exam isn't offered twice
+settings_module.pick = lambda *a, **k: (next(n for n in a[3] if n == "Default"), True)  # Exam isn't offered twice
 d.ask_deck()
 d.table.cellWidget(1, 2).setValue(30)
 assert d.value() == dict(full, enabled=False, retention=0.855, maxInterval=1000,
@@ -492,7 +494,7 @@ r1.lineEdit().clear()
 d.retention.setValue(80)
 d.max_interval.setValue(365)
 assert r1.text() == "Same as all (80.0 %)" and m1.text() == "Same as all (365 days)" and r0.value() == 84.5
-settings_module.QInputDialog = types.SimpleNamespace(getItem=lambda *a, **k: (a[3][0], True))
+settings_module.pick = lambda *a, **k: (a[3][0], True)
 d.table.setCurrentCell(0, 0)
 d.remove_rule()
 d.ask_deck()
@@ -1115,6 +1117,81 @@ addon._upkeep["running"] = False
 addon.run_upkeep()
 assert addon._upkeep["again"] is None and not addon._upkeep["running"]
 
+# settings saved after it was asked for, but before its turn came (an optimization was running)
+class Behind(SyncQuery):
+    def run_in_background(self, **k):
+        ops.save_settings(col, dict(ops.get_config(col), params=other))
+        super().run_in_background(**k)
+
+
+addon.QueryOp = Behind
+params_before = ops.get_config(col)["params"]
+other = [round(x, 4) for x in addon.optimizer.clip([x * 1.2 for x in ops.DEFAULT_CONFIG["params"]])]
+assert other != params_before
+addon.run_upkeep(thorough=True)
+addon.QueryOp = SyncQuery
+assert not ops.cards_with_wrong_state(col, ops.get_config(col), ops.all_state_cids(col)), "states from the old parameters stayed"
+save_in_settings(params=params_before)
+assert not ops.cards_with_wrong_state(col, ops.get_config(col), ops.all_state_cids(col))
+
+
+# removed while it was still looking at the cards
+class Removed(SyncOp):
+    def run_in_background(self, **k):
+        ops.remove_from_collection(col)
+        super().run_in_background(**k)
+
+
+addon.CollectionOp = Removed
+col.db.execute("update cards set data = '{}' where id = ?", many[4])
+tips.clear()
+addon.run_upkeep(thorough=True)
+addon.CollectionOp = SyncOp
+assert not addon._has_traces() and not tips and col.undo_status().undo == "Remove FSRS-7", (tips, col.undo_status().undo)
+col.undo()
+addon.on_undo(None)
+addon.run_upkeep(thorough=True)
+assert addon.is_on() and not ops.missing_state_cids(col)
+
+# ------------------------------------------------------------------ changes while the review screen is open
+opened = []
+
+
+def move_to(state):
+    opened.append(state)
+    mw.reviewer._state_mutation_js = col.get_config(ops.SCRIPT_KEY)  # as Anki does
+
+
+mw.state, mw.moveToState = "review", move_to
+mw.reviewer = types.SimpleNamespace(_state_mutation_js=col.get_config(ops.SCRIPT_KEY))
+for change, times in ((lambda: save_in_settings(maxInterval=50), 1), (lambda: save_in_settings(maxInterval=50), 0), (addon.on_pause, 1),
+                      (lambda: (col.undo(), addon.on_undo(None)), 1), (addon.on_pause, 1), (addon.on_resume, 1),
+                      (lambda: addon.on_operation(col.decks.rename(exam, "Exam 2"), None), 0), (lambda: save_in_settings(decks=[{"deck": "Exam 2", "retention": 0.8}]), 1),
+                      (lambda: addon.on_operation(col.decks.rename(exam, "Exam"), None), 1), (lambda: save_in_settings(decks=[], maxInterval=36500), 1),
+                      (addon.after_sync, 0), (lambda: (col.set_config(ops.SCRIPT_KEY, "// from another computer\n" + col.get_config(ops.SCRIPT_KEY)), addon.after_sync()), 1)):
+    opened.clear()
+    change()
+    assert opened == ["review"] * times and mw.reviewer._state_mutation_js == col.get_config(ops.SCRIPT_KEY), (opened, times)
+# Anki's "Grade Now" from the browser meanwhile: the script doesn't run for it
+answer_with_state(many[8])
+addon.on_operation(types.SimpleNamespace(deck=False, card=True, config=False), None)
+opened.clear()
+as_answered = col.get_card(many[8]).custom_data
+time.sleep(0.01)
+changes = col._backend.grade_now(card_ids=[many[8]], rating=0)
+tips.clear()
+addon.on_operation(changes, None)
+assert opened == ["review"] and not ops.cards_with_wrong_state(col, ops.get_config(col), [many[8]]) and not tips
+assert col.get_card(many[8]).custom_data != as_answered
+opened.clear()
+addon.on_operation(changes, None)
+assert not opened, "once"
+undone = col.undo()
+addon.on_undo(undone)
+addon.on_operation(undone.changes, None)
+assert not opened and col.get_card(many[8]).custom_data == as_answered, "undone in one step"
+mw.state = "deckBrowser"
+
 # ------------------------------------------------------------------ renaming a deck, in one undo step
 save_in_settings(decks=[{"deck": "Exam", "maxInterval": 60}])
 changes = col.decks.rename(exam, "Finals")
@@ -1322,5 +1399,42 @@ bad = current[:25] + [0] + current[26:]  # was accepted before, and no card got 
 col.set_config(ops.CONFIG_KEY, dict(ops.get_config(col), schemaVersion=7, params=bad, decks=[{"deck": "Default", "params": bad}]))
 ops.migrate(col)
 assert ops.validate(ops.get_config(col)) is None and ops.get_config(col)["params"] == current[:25] + [0.2] + current[26:]
+# ------------------------------------------------------------------ off, or never switched on: nothing that isn't true
+said = []
+addon.showInfo = addon.showWarning = lambda text, **k: said.append(text)
+addon.askUser = lambda text, *a, **k: said.append(text) or False
+ops.save_settings(col, dict(ops.get_config(col), enabled=False))
+mw.addonManager.toggled.clear()
+mw.addonManager.toggleEnabled("fsrs7_sync", False)
+assert not said and mw.addonManager.toggled and addon._has_traces(), "FSRS-7 is off already: nothing to ask"
+col.set_config(ops.CONFIG_KEY, None)
+col.remove_config(ops.CONFIG_KEY)
+review_card(1)
+report = addon.check_report(ops.check_collection(col))
+assert ops.get_config(col)["enabled"] and "PROBLEMS" not in report and "FSRS-7 is off: Anki schedules your cards." in report, report
+addon.run_rebuild()
+assert "This also switches FSRS-7 on." in said[-1] and not ops.installed_in_collection(col), said
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG))
+addon.run_rebuild()
+assert "This also" not in said[-1]
+
+# ------------------------------------------------------------------ long deck names don't make windows wider than the screen
+long = "::".join(["Pharmacology and toxicology of the nervous system"] * 5)
+pick_module, widths = sys.modules["fsrs7_sync.pick"], []
+
+
+class Shown(pick_module.QInputDialog):
+    def exec(self):
+        widths.append(self.minimumSizeHint().width())
+        self.setTextValue(self.comboBoxItems()[1])
+        return len(widths) < 2
+
+
+pick_module.QInputDialog = Shown
+assert [pick_module.pick(None, "Add deck", "Deck:", ["a", long]) for _ in range(2)] == [(long, True), (long, False)]
+d = addon.SettingsDialog(None, dict(ops.DEFAULT_CONFIG, decks=[{"deck": long, "params": other}]), ["Default", long])
+widths += [d.minimumSizeHint().width(), d.optimize.target.minimumSizeHint().width()]
+assert max(widths) < 700, widths
+d.reject()
 assert not hidden, "errors behind clicks:\n" + "\n".join(hidden)
 print("UI OK")

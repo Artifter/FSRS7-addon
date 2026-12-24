@@ -119,6 +119,7 @@ function fsrs7Schedule() {
   var curN = curH.obj[curH.key];
   var curKind = kind(curN);
   var curReview = curN.review || (curN.relearning && curN.relearning.review) || null;
+  var inFiltered = !!states.current.filtered;
   var prev = null, elapsed = 0;
 
   // only real positive numbers count as a stored state (anything else was
@@ -137,8 +138,9 @@ function fsrs7Schedule() {
   // used instead below, has seen it. With FSRS on, Anki keeps a review card's
   // interval and due date in step with its last answer, so elapsedDays shows it.
   // Two days of tolerance: this script's delays (under a day) and Hard on a step
-  // of days both make Anki's number too small, and it can count whole days.
-  var seen = step ? stepDays : curN.review && curN.review.memoryState ? curN.review.elapsedDays : null;
+  // of days both make Anki's number too small, and it can count whole days. A
+  // learning card that got a date by hand has interval 0: then the days are unknown.
+  var seen = step ? stepDays : curN.review && curN.review.memoryState && curN.review.scheduledDays ? curN.review.elapsedDays : null;
   if (stored && seen !== null && (now - +cur.t7) / 86400 > seen + 2) stored = false;
   if (curKind === "new") {
     prev = null; // also after "Reset": a stored state from before no longer applies
@@ -258,7 +260,10 @@ function fsrs7Schedule() {
         if (k === "learning" || curKind === "new" || curKind === "learning") n = { learning: ln };
         else n = { relearning: { review: reviewTemplate(n, mem), learning: ln } };
       }
-      h.obj[h.key] = n;
+      // In a filtered deck Anki keeps the cards that come back today and sends
+      // the others home; it tells them apart by this wrapping.
+      if (!inFiltered) h.obj[h.key] = n;
+      else states[nm] = n.review ? { normal: n } : { filtered: { rescheduling: { originalState: n } } };
       k = kind(n);
     }
     if (k === "review") {

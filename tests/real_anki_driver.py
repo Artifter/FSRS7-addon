@@ -195,7 +195,7 @@ def optimize():
         c.type, c.queue, c.ivl, c.due = 2, 2, 5, col.sched.today + 5
         col.update_card(c)
     asked, tips = [], []
-    addon.QInputDialog = type("Pick", (), {"getItem": staticmethod(lambda *a, **k: (a[3][0], True))})
+    addon.pick = lambda *a, **k: (a[3][0], True)
     addon.askUser = lambda text, **k: asked.append(text) or True
     addon.showInfo = lambda text, **k: asked.append(text)
     addon.showWarning = lambda text, **k: asked.append("MESSAGE: " + text)
@@ -258,8 +258,64 @@ def undo():
         check(not mw.col.db.scalar("select count() from revlog where cid = ?", cid) and before == after and not tips
               and mw.col.undo_status().redo == "Answer Card",
               f"undoing an answer repairs nothing and keeps undo/redo: {tips} {mw.col.undo_status().redo}")
-        optimize_in_settings()
+        while_reviewing()
     study("undo me", 3, answered)
+
+
+def while_reviewing():
+    """Switching off and on while the review screen is open counts for the card on it. Then Anki's Grade Now, for which
+    the script doesn't run."""
+    from aqt.operations.scheduling import grade_now
+
+    addon.askUser = lambda *a, **k: True
+    n = mw.col.new_note(mw.col.models.by_name("Basic")); n["Front"] = "switched"; mw.col.add_note(n, 1)
+    cid = n.cards()[0].id
+    others = [c for c in mw.col.find_cards("is:new or is:due or is:learn") if c != cid]
+    if others:
+        mw.col.sched.bury_cards(others)
+    mw.moveToState("deckBrowser")
+    label = "(document.getElementById('fsrs7-sync-label') || {}).textContent || ''"
+
+    def seen(want, then):
+        def look(x):
+            check(mw.state == "review" and mw.reviewer.card.id == cid and bool(x) == want, f"FSRS-7 on: {want}, label: {x!r}")
+            then()
+        mw.reviewer.web.evalWithCallback(label, look)
+
+    def off():
+        addon.on_pause()
+        step(lambda: seen(False, on), 2000)
+
+    def on():
+        addon.on_resume()
+        step(lambda: seen(True, answer), 2000)
+
+    def answer():
+        mw.reviewer._showAnswer()
+        step(lambda: (mw.reviewer._answerCard(4), step(answered, 1500)), 800)
+
+    def answered():
+        card = mw.col.get_card(cid)
+        check(ops.card_state(card) is not None and card.type == 2 and "FSRS-7 ✓" in addon._answers["status"], f"scheduled by FSRS-7: {card.ivl}")
+        ids["switched"] = card.custom_data
+        grade_now(parent=mw, card_ids=[cid], ease=1).run_in_background()
+        step(graded, 1500)
+
+    def graded():
+        card = mw.col.get_card(cid)
+        state = ops.card_state(card)
+        check(mw.col.db.scalar("select count() from revlog where cid = ?", cid) == 2 and card.custom_data != ids["switched"]
+              and not ops.cards_with_wrong_state(mw.col, addon.get_config(), [cid]), f"Grade Now counts at once: {state}")
+        name = mw.col.undo_status().undo
+        mw.undo()
+        step(lambda: undone(name), 1000)
+
+    def undone(name):
+        check(mw.col.db.scalar("select count() from revlog where cid = ?", cid) == 1 and mw.col.get_card(cid).custom_data == ids["switched"],
+              f"and is undone together with it ({name})")
+        mw.moveToState("deckBrowser")
+        optimize_in_settings()
+    step(lambda: (mw.moveToState("review"), step(lambda: seen(True, off), 3000)), 1500)
 
 
 def optimize_in_settings():

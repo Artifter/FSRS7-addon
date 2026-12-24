@@ -39,7 +39,7 @@ def check(cond, msg):
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     PORT = s.getsockname()[1]
-USERS = [f"user{i}" for i in range(15)]
+USERS = [f"user{i}" for i in range(30)]
 server = subprocess.Popen(
     [sys.executable, "-m", "anki.syncserver"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     env=dict(os.environ, SYNC_BASE=tempfile.mkdtemp(), SYNC_HOST="127.0.0.1", SYNC_PORT=str(PORT),
@@ -98,6 +98,7 @@ class Computer(Device):
         super().__init__(user)
         Computer.count += 1
         self.mw = mw = QMainWindow()
+        mw.state = "deckBrowser"
         folder = tempfile.mkdtemp()
         mw.col, mw.update_undo_actions = self.col, lambda: None
         mw.form = types.SimpleNamespace(menuTools=QMenu())
@@ -353,7 +354,84 @@ try:
     pc.sync()
     check(pc.on() and pc.quiet(), "undone Pause isn't repeated")
 
+    # ---- the same before the first sync since Anki started (offline, or no automatic sync)
+    for remove in (False, True):
+        pc, phone = household(next(users))
+        pc.addon.RemoveDialog = lambda *a: types.SimpleNamespace(
+            exec=lambda: True, deleteLater=lambda: None, forget=types.SimpleNamespace(isChecked=lambda: False))
+        pc.addon.on_profile_open()
+        check(not pc.addon.may_write(), "nothing happens on its own yet")
+        pc.addon.on_remove() if remove else pc.addon.on_pause()
+        check(not pc.on(), "off")
+        pc.col.undo()
+        pc.addon.on_undo(None)
+        pc.quiet()
+        pc.addon.run_upkeep()  # a deck was opened
+        check(pc.on() and pc.quiet(), "and it stays on after Undo")
+        pc.sync()
+        check(pc.on() and pc.quiet(), "also after the sync")
+    print("Undo before the first sync isn't taken for an old setting")
+
+    # ---- a backup in place of the collection: its settings count, although they are older
+    importing = importlib.import_module("aqt.import_export.importing")
+    for restoring in (True, False):  # File › Switch profile/Revert to backup, File › Import a .colpkg
+        for account in (True, False):
+            for old in ("settings", "nothing"):
+                pc, phone = household(next(users))
+                backup = {k: pc.col.get_config(k) if old == "settings" else None for k in ("fsrs7SyncConfig", "cardStateCustomizer")}
+                pc.change(retention=0.9)
+                pc.quiet()
+                auth, pc.auth = pc.auth, pc.auth if account else None
+                importing.import_collection_package_op = lambda mw, path, success: success  # Anki's own; calls it when it is done
+                pc.addon.watch_package_import()
+                pc.mw.restoring_backup = restoring
+
+                def opened():
+                    for key, value in backup.items():
+                        pc.col.set_config(key, value) if value else pc.col.remove_config(key)
+                    if restoring:
+                        pc.addon.on_profile_open()
+
+                importing.import_collection_package_op(pc.mw, "backup.colpkg", opened)()
+                pc.addon.run_upkeep(thorough=True)
+                want = 0.8 if old == "settings" else None
+                check(pc.retention() == want and pc.on() == bool(want), f"as in the backup: {pc.retention()}")
+                pc.mw.restoring_backup = False
+                pc.addon.on_profile_open()  # Anki is started again
+                pc.auth = auth
+                pc.sync()
+                check(pc.retention() == want and pc.on() == bool(want) and pc.quiet(), f"and it stays: {pc.retention()} {restoring} {account}")
+    pc, phone = household(next(users))
+    pc.auth = None
+    for key in ("fsrs7SyncConfig", "cardStateCustomizer"):
+        pc.col.remove_config(key)
+    pc.addon.on_profile_open()
+    pc.addon.run_upkeep(thorough=True)
+    check(not pc.on() and pc.retention() is None and pc.quiet(), "a new profile with the name of an earlier one starts empty")
+    print("a restored backup keeps its settings")
+
+    # ---- disabling the add-on before the first sync: newer settings of this computer aren't lost
+    pc, phone = household(next(users))
+    pc.change(retention=0.9)
+    pc.sync()
+    phone.study()
+    phone.sync()
+    Device.sync(pc)
+    done = []
+    pc.mw.addonManager.toggleEnabled = lambda module, enable=None: done.append(module)
+    pc.mw.addonManager.addon_meta = lambda m: types.SimpleNamespace(enabled=True)
+    pc.addon.wrap_toggle_enabled()
+    pc.addon.on_profile_open()
+    pc.quiet()
+    pc.mw.addonManager.toggleEnabled(pc.addon.addon_id(), False)
+    check(done and not pc.on() and pc.retention() == 0.9, f"off, with the newer settings: {pc.retention()}")
+    pc.quiet()
+    pc.mw.addonManager.toggleEnabled(pc.addon.addon_id(), False)
+    check(len(done) == 2 and pc.quiet(), "nothing to ask while it is off")
+    print("disabling the add-on keeps newer settings")
+
     # ---- without the local copy (new computer, deleted files): what the collection says
+    pc, phone = household(next(users))
     os.remove(pc.addon._record_path())
     pc.start()
     check(pc.on() and pc.quiet() and os.path.exists(pc.addon._record_path()), "copy made again")

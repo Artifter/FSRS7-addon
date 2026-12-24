@@ -59,7 +59,8 @@ Saved in the collection, so they sync. **Schedule with FSRS-7** off does the sam
 Intervals under a day keep a card in learning; from one day on it is a review card,
 in whole days. Both a 23-hour delay and a 1-day interval come due when Anki's next
 day starts, so due times don't jump at the switch. Again counts as a lapse only on
-review cards. Anki's built-in FSRS switches at half a day.
+review cards. Anki's built-in FSRS switches at half a day. In a filtered deck, cards
+that come back within a day stay, and the others go back to their own deck, as in Anki.
 
 With some parameters the FSRS-7 formulas give a better answer a shorter interval. As
 Anki does for days, the script never lets a better answer bring the card back sooner.
@@ -73,6 +74,11 @@ that use other parameters now (changed in Settings or on another computer, or th
 moved to another deck). For that it keeps a small file in `user_files` on that computer.
 Undoing an answer needs no correction: Anki puts the card's earlier state back, and your
 undo history stays.
+
+The script doesn't run for Anki's *Grade Now*, and a card that got a date after *Forget*
+still has its old state. The add-on corrects these right away, in the same undo step. It
+also opens the review screen again when the script changes, because Anki only reads the
+script when that screen opens.
 
 When two devices changed the same card, Anki keeps the copy with the newer
 modification time. These automatic writes therefore only move that time one second
@@ -111,6 +117,9 @@ synced can therefore bring older settings back, or FSRS-7 itself after it was sw
 - **Not causing it:** changes the add-on makes on its own (a new script after an update,
   card repairs) wait for the first successful sync after Anki starts. Without a sync
   account, or once you have studied anyway, they don't wait.
+
+A backup or another collection file that takes the place of your collection isn't a sync: its
+settings are used as they are.
 
 Only a computer with the add-on can do this. If FSRS-7 comes back after you deleted the
 add-on, remove its block from the custom scheduling field as described above.

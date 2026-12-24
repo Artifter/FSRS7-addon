@@ -116,8 +116,38 @@ def patch(get_col, addon_dirs, log=None):
 
             setattr(patched_get_due_range, PATCHED, get_due_range)
             disperse.get_due_range = patched_get_due_range
+        for name in _writers(pkg):
+            write = sys.modules[name].write_custom_data
+            if not hasattr(write, PATCHED):
+                sys.modules[name].write_custom_data = _roomy(write)
         patched.append(pkg)
     return patched
+
+
+def _writers(pkg):
+    """Helper's modules that note in a card's customData what they did to it."""
+    return [name for name, mod in list(sys.modules.items())
+            if name.startswith(pkg + ".") and callable(getattr(mod, "write_custom_data", None))]
+
+
+def _roomy(write):
+    """Anki refuses customData of over 100 bytes, and with it everything Helper wanted to save. If
+    Helper's note doesn't fit next to an FSRS-7 state, the state gives way (see ops.fitting)."""
+    def write_custom_data(card, *args, **kwargs):
+        out = write(card, *args, **kwargs)
+        try:
+            if len((card.custom_data or "").encode()) > 100 and ops.card_state(card) is not None:
+                shorter = ops.fitting(ops._load_cd(card))
+                if shorter is None:
+                    ops.strip_card_keys(card)
+                else:
+                    card.custom_data = shorter
+        except Exception:  # never break Helper
+            pass
+        return out
+
+    setattr(write_custom_data, PATCHED, write)
+    return write_custom_data
 
 
 def unpatch(addon_dirs):
@@ -130,6 +160,9 @@ def unpatch(addon_dirs):
         original = getattr(getattr(disperse, "get_due_range", None), PATCHED, None)
         if original is not None:
             disperse.get_due_range = original
+        for name in _writers(pkg):
+            mod = sys.modules[name]
+            mod.write_custom_data = getattr(mod.write_custom_data, PATCHED, mod.write_custom_data)
 
 
 _settings = {}

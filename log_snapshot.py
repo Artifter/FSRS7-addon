@@ -22,6 +22,7 @@ class Snapshot:
         self.ignore = ignore or {}  # deck id -> "ignore cards reviewed before" (ms)
         self.params = params        # card id -> id of the parameters its state is made with
         self.answered = set()       # cards answered since their state was last compared
+        self.arrived = set()        # of those, by sync or import since the last look (not saved)
         self.sync = None            # [usn, scm] of the collection at that time
 
     def save(self, path):
@@ -120,5 +121,7 @@ def compare(db, old):
     total = now_total + sum(s for _, _, s in new_rows)
     new = Snapshot(upto, total, cards, _recent(db, upto), old.ignore, old.params)
     new.sync = old.sync
-    new.answered = old.answered | answered | {c for _, c, _ in new_rows}
+    added = {c for _, c, _ in new_rows}
+    new.arrived = answered if old.cards else answered | added  # (nothing was there before)
+    new.answered = old.answered | answered | added
     return changed, new

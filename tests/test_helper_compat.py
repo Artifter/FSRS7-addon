@@ -93,6 +93,7 @@ class Progress:
 
 
 mw = QMainWindow()
+mw.state = "deckBrowser"
 mw.col = col
 mw.addonManager = AddonManager()
 mw.taskman = Taskman()
@@ -304,18 +305,21 @@ check({cid: ops.card_state(col.get_card(cid)) for cid in cids} == states_before,
 print("6. Helper Clear custom data: FSRS-7 states restored identically from the review history")
 
 # ------------------------------------------------------------------ 7. Remedy Hard misuse
-_, snapshot = ops.cards_to_repair(col, None)
+_, snapshot = ops.cards_to_repair(col, ops.get_config(col), None)
 snapshot.params = {**snapshot.params}
 # an ordinary new review, and synced reviews with older ids, are not edits
 col.db.execute("insert into revlog values (?,?,?,?,?,?,?,?,?)",
                int(time.time() * 1000), cids[0], -1, 3, 10, 5, 2500, 5000, 1)
-looked_at, snapshot = ops.cards_to_repair(col, snapshot)
+card = col.get_card(cids[0])
+card.custom_data = json.dumps(dict(json.loads(card.custom_data), t7=int(time.time()) - 5), separators=(",", ":"))  # as the script does
+col.update_card(card)
+looked_at, snapshot = ops.cards_to_repair(col, ops.get_config(col), snapshot)
 check(not looked_at and snapshot.answered == {cids[0]}, "a new review isn't an edit")
 hard = col.db.list("select id from revlog where ease = 2")
 check(len(hard) > 0, "fixture has Hard reviews")
 col.db.execute(f"UPDATE revlog SET ease = 1, usn = -1 WHERE id IN ({','.join(map(str, hard))})")  # Helper's SQL
 with_hard = set(col.db.list(f"select distinct cid from revlog where id in ({','.join(map(str, hard))})"))
-edited, _ = ops.cards_to_repair(col, snapshot)
+edited, _ = ops.cards_to_repair(col, ops.get_config(col), snapshot)
 edited = set(edited)
 check(edited == with_hard and len(edited) < len(cids), f"exactly the remedied cards are recomputed: {len(edited)} of {len(cids)}")
 ops.restore_states(col, cfg, edited | {cids[0]})  # cids[0]: the answer added above
@@ -336,6 +340,19 @@ for v in ("reschedule", "postpone", "disperse", "flatten", "advance"):
     col.update_card(card)  # Anki would refuse over 100 bytes
 check(len(col.get_card(cids[0]).custom_data.encode()) <= 100, "Helper's writes fit next to ours")
 print("8. Helper's customData writes (spaced JSON + 'v') fit next to the largest FSRS-7 state")
+state = {"s7": 37.257, "f7": 393.52, "d7": 1.0, "t7": int(time.time())}
+for other, left in (({"s": 12.3, "d": 5.12, "seed": 4321}, True), ({"s": 12.3, "d": 5.12, "seed": 4321, "m": 1}, True), ({"note": "x" * 55}, False)):
+    for write in {resched.write_custom_data, disperse_mod.write_custom_data, hutils.write_custom_data}:
+        card.custom_data = json.dumps(dict(other, **state), separators=(",", ":"))
+        write(card, "v", "reschedule")
+        col.update_card(card)  # one card Anki refuses stops all of Helper's Reschedule
+        saved = json.loads(col.get_card(cids[0]).custom_data)
+        check(saved["v"] == "reschedule" and all(saved[k] == v for k, v in other.items()), f"Helper's and other tools' entries stay: {saved}")
+        check(("s7" in saved) == left and (not left or abs(saved["s7"] / 37.257 - 1) < 0.01 and saved["t7"] == state["t7"]), f"FSRS-7 gives way: {saved}")
+card.custom_data = '{"note":"' + "x" * 80 + '"}'
+hutils.write_custom_data(card, "v", "reschedule")
+check(len(card.custom_data) > 100, "without FSRS-7's data it's left to Helper")
+print("   also next to data of other tools: FSRS-7's state gets shorter or makes room")
 
 # ------------------------------------------------------------------ 9. an answer the script didn't see
 # (a client without custom scheduling, or FSRS-7 paused): the stored state is stale
@@ -364,6 +381,7 @@ print("9. answer made without the script: stale state detected, Helper uses the 
 
 helper_compat.unpatch([HELPER_PKG])
 check(not hasattr(resched.FSRS.fuzzed_next_interval, helper_compat.PATCHED), "unpatched")
+check(not hasattr(resched.write_custom_data, helper_compat.PATCHED), "unpatched")
 
 # a Helper update that changes what we hook into is left alone, not half-patched
 real = resched.FSRS.fuzzed_next_interval
