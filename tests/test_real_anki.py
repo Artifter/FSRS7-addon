@@ -50,8 +50,9 @@ run = subprocess.run([sys.executable, "-c", "import aqt; aqt.run()", "-b", str(b
                      env=env, capture_output=True, text=True, timeout=300)
 # (the last step breaks the script on purpose)
 tracebacks = [run.stderr[max(0, at - 200):at + 1500] for at in [run.stderr.find("Traceback (most recent")] if at >= 0]
-js_errors = tracebacks + [line for line in run.stdout.splitlines()
-             if line.startswith("JS error") and "damaged parameters" not in line]
+# (Anki measures its bars before their page is there when the computer is busy; we don't use offsetHeight)
+js_errors = tracebacks + [line for line in run.stdout.splitlines() if line.startswith("JS error")
+             and "damaged parameters" not in line and "of null (reading 'offsetHeight')" not in line]
 result_file = base / "result.json"
 if not result_file.exists():
     print(run.stdout[-3000:], run.stderr[-3000:])

@@ -129,6 +129,8 @@ computer once.
 Helper's Reschedule, Easy Days and Disperse siblings get FSRS-7's interval, and
 Helper then applies its own fuzz, balancing and limits. The add-on only connects if
 Helper's code looks as expected. Otherwise it leaves Helper alone and warns once.
+While FSRS-7 is off or was never switched on, Helper works as if the add-on weren't there.
+Most of Helper's functions need FSRS to be on in Deck Options; that is Helper's own rule.
 
 ## Optimizer
 A pure Python port of fsrs-rs's FSRS-7 training with its settings of 13 December
@@ -216,7 +218,7 @@ tag that commit with the same number (e.g. `1.6.1`) and attach `fsrs7_sync.ankia
 
 ## Tests
 Most need `pip install anki` and node;
-the last ten also need `aqt pyqt6 pyqt6-webengine` and
+the last eleven also need `aqt pyqt6 pyqt6-webengine` and
 `QT_QPA_PLATFORM=offscreen`.
 
 ```
@@ -240,4 +242,5 @@ python tests/test_real_anki.py .       # the real Anki app and its reviewer
 python tests/test_real_sync.py .       # the real app and its sync at startup
 python tests/test_real_dialogs.py .    # messages after an operation in the real app
 python tests/test_helper_compat.py . HELPER_DIR   # FSRS Helper's own code
+python tests/test_helper_real.py . HELPER_DIR     # both in the real Anki, every function of Helper
 ```

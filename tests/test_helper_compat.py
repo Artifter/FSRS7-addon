@@ -13,7 +13,8 @@ reproduced with Helper's own SQL. Checked:
   intervals (the conflict);
 - with it, every interval Helper sets is FSRS-7's (within Helper's fuzz);
   Helper's own data ("v" in customData, Anki's memory state) is as usual;
-- with FSRS-7 paused, Helper behaves exactly as without FSRS-7 Sync;
+- with FSRS-7 paused or never switched on, Helper behaves exactly as without
+  FSRS-7 Sync;
 - states wiped by Clear custom data come back identical;
 - after Remedy edits ratings, the edit is detected and states follow the new
   history; ordinary new reviews are not mistaken for edits;
@@ -275,8 +276,22 @@ run_reschedule()
 check({cid: col.get_card(cid).ivl for cid in cids} == unpatched_ivls,
       "paused: Helper gives exactly its own FSRS-6 intervals")
 col.undo()
+saved = col.get_config(ops.CONFIG_KEY)
+col.remove_config(ops.CONFIG_KEY)
+run_reschedule()
+check({cid: col.get_card(cid).ivl for cid in cids} == unpatched_ivls,
+      "installed but never switched on, so there are no settings: the same")
+col.undo()
+col.set_config(ops.CONFIG_KEY, dict(saved, enabled=True))
+run_reschedule()
+check({cid: col.get_card(cid).ivl for cid in cids} == unpatched_ivls,
+      "settings that say on, but the script is gone: FSRS-7 doesn't schedule, so the same")
+col.undo()
 ops.save_settings(col, dict(cfg, enabled=True))
-print("5. FSRS-7 paused: Helper's results identical to running without FSRS-7 Sync")
+run_reschedule()
+check(not fsrs7_mismatches(), "switched on again: FSRS-7's at once")
+col.undo()
+print("5. FSRS-7 paused or never switched on: Helper's results identical to running without FSRS-7 Sync")
 
 # ------------------------------------------------------------------ 6. Clear custom data
 reset_mod.clear_custom_data(None)

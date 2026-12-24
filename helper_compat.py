@@ -11,8 +11,9 @@ places:
 While FSRS-7 is on, these get, for each card, the stability that makes Helper's
 own formula land on FSRS-7's interval. Helper then applies its own fuzz, load
 balancing, easy days and maximum interval as usual, and writes its usual
-customData key "v", which FSRS-7 Sync keeps. When FSRS-7 is paused, a card has
-no review history, or anything goes wrong, Helper's original numbers are used.
+customData key "v", which FSRS-7 Sync keeps. When FSRS-7 is off or was never
+switched on, a card has no review history, or anything goes wrong, Helper's
+original numbers are used.
 
 Postpone, Advance, Flatten and Schedule break move due dates on purpose, like
 Anki's Set due date; FSRS-7 times the next review from the real last answer,
@@ -131,11 +132,23 @@ def unpatch(addon_dirs):
             disperse.get_due_range = original
 
 
+_settings = {}
+
+
+def _active_settings(col):
+    """Helper asks for every card, so they are only read again after a change."""
+    key = id(col), col.mod
+    if _settings.get("key") != key:
+        _settings.update(key=key, value=ops.active_settings(col))
+    return _settings["value"]
+
+
 def _fsrs7_stability(col, card, retention, decay):
     """Stability for Helper's power-curve formula that gives FSRS-7's interval."""
-    if col is None:
+    cfg = _active_settings(col) if col is not None else None
+    if cfg is None:
         return None
-    ivl = ops.card_fsrs7_interval(col, card)
+    ivl = ops.card_fsrs7_interval(col, card, cfg)
     if ivl is None:
         return None
     return ops.equivalent_power_stability(ivl, retention, decay)
