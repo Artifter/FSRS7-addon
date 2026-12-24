@@ -8,8 +8,8 @@ What the add-on writes, and nothing else:
 3. four keys in each card's customData: s7, f7, d7, t7.
 Scheduling itself goes through Anki's normal answer path, so cards, review log
 entries and Anki's own memory state (FSRS-6 when FSRS is on) are exactly what
-Anki writes. The optional reschedule in the rebuild uses Anki's own
-"Set due date", which is undoable and logged in the review log.
+Anki writes. "Move my cards" also changes interval and due date of the cards; it can
+be undone.
 `remove_from_collection` takes out 1 and 3 and switches 2 off.
 """
 import calendar
@@ -897,12 +897,20 @@ def why_not_scheduled(card, shown_at):
     return "Anki's own interval was used"
 
 
+def active_settings(col):
+    """The settings if FSRS-7 schedules this collection, else None. Without the script it
+    doesn't: it was never switched on (then there are no settings, and the standard ones
+    say "on"), or something took the script out."""
+    cfg = get_config(col)
+    return cfg if cfg["enabled"] and installed_in_collection(col) else None
+
+
 def card_fsrs7_interval(col, card, cfg=None):
     """FSRS-7's interval in days (from the last answer, at the configured
     retention, capped at the maximum interval) for a card, or None when FSRS-7
     is off, the card isn't covered, or it has no review history."""
-    cfg = cfg or get_config(col)
-    if not cfg.get("enabled"):
+    cfg = cfg or active_settings(col)
+    if not cfg or not cfg.get("enabled"):
         return None
     deck = settings_for(cfg, col.decks.name(card.odid or card.did))
     if not deck.covered:
