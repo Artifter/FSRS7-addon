@@ -9,10 +9,11 @@ Copyright (C) 2026 Artifter. License: GNU AGPL, version 3 or later (see LICENSE)
 """
 import hashlib
 import html
+import json
 import os
 import time
 
-from aqt import gui_hooks, mw, utils
+from aqt import dialogs, gui_hooks, mw, utils
 from aqt.operations import CollectionOp, QueryOp
 from aqt.reviewer import RefreshNeeded
 from aqt.qt import (
@@ -21,7 +22,8 @@ from aqt.qt import (
 )
 
 from . import collection_ops as ops
-from . import helper_compat, log_snapshot, names, optimizer, second_copy, settings_record, training
+from . import balance, helper_compat, insights, log_snapshot, main_screen, names, optimizer, second_copy, settings_record, training
+from .insights_tab import CardInfo
 from .move_dialog import RescheduleDialog
 from .names import cards
 from .pick import pick
@@ -95,12 +97,20 @@ def on_settings():
     d.deleteLater()  # else Anki's window keeps it until Anki closes
     if cfg:
         apply_settings(cfg)
+    if d.wanted:
+        dialogs.open("Browser", mw, search=("cid:" + ",".join(str(cid) for cid in d.wanted),))
+
+
+def refresh_main_screen():
+    if getattr(mw, "state", None) == "deckBrowser":
+        mw.deckBrowser.refresh()  # with or without the graph
 
 
 def apply_settings(cfg):
     was_on = is_on()
     ops.save_settings(mw.col, cfg)
     remember_settings()
+    refresh_main_screen()
     if not cfg["enabled"]:
         tooltip("FSRS-7 is off. Sync to turn it off on your other devices." if was_on else "FSRS-7 settings saved.")
         return
@@ -319,6 +329,7 @@ def on_pause():
         ops.pause(mw.col, undoable=True)
         remember_settings()
         mw.update_undo_actions()
+        refresh_main_screen()
         tooltip("FSRS-7 is off. Sync to turn it off on your other devices.")
 
 
@@ -355,6 +366,7 @@ def run_remove(intro=""):
 
     def done(out):
         remember_settings()
+        refresh_main_screen()
         showInfo(
             f"FSRS-7 removed from this collection: {cards(out.cards)} cleaned."
             "\nSync now, then sync your other devices before you study on them. Otherwise they can "
@@ -438,15 +450,28 @@ def show_card_info(card, parent=None):
         showInfo("This card has no FSRS-7 state yet. It gets one with its next answer"
                  + ("." if is_on() else f" once FSRS-7 is on (“{names.SWITCH_ON}”)."), parent=parent)
         return
-    showInfo(
+    text = (
         "<b>FSRS-7</b><br>"
         f"Stability (90%): {short_time(info['stability'])}<br>"
         f"Long-term / short-term stability: {short_time(info['long'])} / {short_time(info['short'])}<br>"
         f"Difficulty: {(info['difficulty'] - 1) / 9 * 100:.0f}% ({info['difficulty']:.2f})<br>"
         f"Retrievability now: {info['retrievability'] * 100:.1f}%<br>"
         f"Interval at {info['retention'] * 100:.3g}%: {short_time(info['interval'])}<br>"
-        f"Last answer: {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['last_answer']))}",
-        parent=parent, textFormat="rich", title="FSRS-7 card info")
+        f"Last answer: {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['last_answer']))}")
+    memory = insights.memory(mw.col, card.id, get_config())
+    if memory is None:  # e.g. the review log is gone
+        return showInfo(text, parent=parent, textFormat="rich", title="FSRS-7 card info")
+    d = CardInfo(parent or mw, text, memory)
+    d.exec()
+    d.deleteLater()
+
+
+def on_main_screen(deck_browser, content):
+    try:
+        if get_config()["showComingBack"] and is_on():
+            content.stats = main_screen.html(mw.col) + content.stats  # right under the decks
+    except Exception as e:  # never in the way of Anki's main screen
+        print("FSRS-7 Sync: no graph on the main screen:", repr(e))
 
 
 def on_reviewer_menu(reviewer, menu):
@@ -674,6 +699,20 @@ def reset_answers():
 
 
 reset_answers()
+
+
+def on_card_text(text, card, kind):
+    """Anki runs the scheduling script right after this: tell it how many cards are due on the
+    days it can choose from. Nothing is saved, and without it the script chooses at random."""
+    if kind == "reviewQuestion":
+        load = None
+        try:
+            if is_on() and balance.is_on(mw.col, get_config()):
+                load = balance.for_script(mw.col, card, mw.reviewer.get_scheduling_context().seed)
+        except Exception as e:  # the card has to be shown in any case
+            print("FSRS-7 Sync: no load balancing for this card:", e)
+        mw.reviewer.web.eval(f"window.fsrs7Load = {json.dumps(load)};")
+    return text
 
 
 def on_question(card):
@@ -992,6 +1031,7 @@ def watch_package_import():
 def on_undo(changes):
     if _session["settled"] or _session["in_step"]:
         remember_settings()  # undoing "Switch off" or "Remove" is a change made here too
+        refresh_main_screen()
 
 
 def is_on():
@@ -1054,10 +1094,12 @@ gui_hooks.sync_did_finish.append(on_sync_did_finish)
 gui_hooks.state_did_undo.append(on_undo)
 gui_hooks.state_did_change.append(on_state_change)
 gui_hooks.operation_did_execute.append(on_operation)
+gui_hooks.card_will_show.append(on_card_text)
 gui_hooks.reviewer_did_show_question.append(on_question)
 gui_hooks.reviewer_did_answer_card.append(on_answered)
 gui_hooks.addons_dialog_will_delete_addons.append(on_addons_will_delete)
 gui_hooks.reviewer_will_show_context_menu.append(on_reviewer_menu)
+gui_hooks.deck_browser_will_render_content.append(on_main_screen)
 gui_hooks.browser_will_show_context_menu.append(on_browser_menu)
 gui_hooks.browser_did_fetch_columns.append(on_browser_columns)
 gui_hooks.browser_did_fetch_row.append(on_browser_row)

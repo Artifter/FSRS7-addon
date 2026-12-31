@@ -8,6 +8,7 @@ import sys
 import time
 import traceback
 
+from aqt.webview import AnkiWebPage
 from aqt import gui_hooks, mw
 from aqt.qt import QMenu, QTimer
 
@@ -27,6 +28,10 @@ def finish():
 sys.excepthook = lambda *e: R["errors"].append("".join(traceback.format_exception(*e))[-3000:])
 QTimer.singleShot(85000, lambda: (R["errors"].append(f"too slow; done: {[s['name'] for s in R['steps']]}, now: {doing}, {mw.state}, busy {busy[0]} {mw.progress.busy()}"), finish()))
 doing = []  # in the review screen
+# These tests leave the review screen right after an answer. That can cut off a request of Anki's page,
+# which then says so in a message that would wait for a click (with or without any add-on).
+alert = AnkiWebPage.javaScriptAlert
+AnkiWebPage.javaScriptAlert = lambda self, frame, text: None if text == "TypeError: Failed to fetch" else alert(self, frame, text)
 
 
 def module(name=""):

@@ -61,7 +61,7 @@ class FakeAddonManager:
 
 
 mw = QMainWindow()  # stands in for Anki's main window
-mw.state = "deckBrowser"
+mw.state = "overview"
 mw.col = col
 mw.addonManager = FakeAddonManager()
 mw.form = types.SimpleNamespace(menuTools=QMenu())
@@ -135,8 +135,10 @@ assert ops.card_state(col.get_card(card.id)) is not None, "pause keeps card stat
 # card info and browser columns
 shown = []
 addon.showInfo = lambda text, **k: shown.append(text)
+addon.CardInfo.exec = lambda self: shown.append(self.text.text())
 addon.show_card_info(col.get_card(card.id))
-assert "Stability (90%)" in shown[0] and "Retrievability now" in shown[0], shown
+del addon.CardInfo.exec
+assert len(shown) == 1 and "Stability (90%)" in shown[0] and "Retrievability now" in shown[0], shown
 cols = {}
 addon.on_browser_columns(cols)
 assert set(cols) == set(addon.COLUMNS)
@@ -649,7 +651,7 @@ comparison.on_reviews = lambda c, cfg, progress: (progress(0, 1), calculated.app
 fitted = dict(full, onlyListedDecks=False, decks=[], params=own)
 d = addon.SettingsDialog(None, fitted, names)
 tabs, tab = d.findChild(settings_module.QTabWidget), d.comparison
-assert tabs.count() == 4 and tabs.tabText(3) == "Compare with FSRS-6" and not waiting, "nothing is calculated before it is opened"
+assert [tabs.tabText(i) for i in range(tabs.count())] == ["General", "Decks", "Optimizer", "Compare with FSRS-6", "Insights"] and not waiting, "nothing is calculated before it is opened"
 tabs.setCurrentIndex(3)
 assert len(waiting) == 1 and tab.plot.graph is None and tab.plot.message.startswith("Comparing")
 waiting.pop()()
@@ -773,6 +775,56 @@ def user(decks=1, cards=0, reviews=0, kind=0, factor=2500, fsrs=True, presets=Fa
 from aqt import qt as Q  # noqa: E402
 window = sys.modules["fsrs7_sync.progress_window"]
 window.QueryOp = SyncQuery
+insights_tab = sys.modules["fsrs7_sync.insights_tab"]
+insights_tab.QueryOp = SyncQuery
+
+
+def hover(plot):
+    for x in (0, 60, 300, plot.width() - 1):
+        plot.mouseMoveEvent(Q.QMouseEvent(Q.QEvent.Type.MouseMove, Q.QPointF(x, 50), Q.QPointF(x, 50), Q.Qt.MouseButton.NoButton,
+                                          Q.Qt.MouseButton.NoButton, Q.Qt.KeyboardModifier.NoModifier))
+        assert not plot.grab().isNull()
+
+
+def insights_of(who, cfg):
+    """The Insights tab and FSRS-7 card info for this user."""
+    state = col.mod, col.db.all("select * from cards")
+    d = addon.SettingsDialog(None, cfg, [])
+    d.show()
+    d.findChild(settings_module.QTabWidget).setCurrentWidget(d.insights)
+    tab = d.insights
+    slow, last = tab.result
+    assert (tab.stack.currentIndex() == 1) == bool(slow.cards) == tab.open.isVisible() == tab.look.isVisible(), who
+    assert tab.table.rowCount() == len(slow.cards) and ("stands out" in tab.plot.message) == (not slow.cards), who
+    if slow.cards:
+        assert ("wasn't recorded" in tab.title.text() if not slow.total else
+                f"{len(slow.cards)} cards took" in tab.title.text() or "This card took" in tab.title.text()), tab.title.text()
+        assert not tab.look.isEnabled() or len(slow.cards) == 1
+        assert tab.chosen() == [r.id for r in slow.cards], "nothing selected: all of them"
+        row = len(slow.cards) - 1
+        tab.table.selectRow(row)
+        assert tab.look.isEnabled() and tab.chosen() == [slow.cards[row].id] and tab.open.text() == "Open it in the browser"
+        tab.look.click()
+        assert tab.view.currentIndex() == 1 and tab.card.currentData() == slow.cards[row].id and tab.plot.graph, who
+    tab.view.setCurrentIndex(1)
+    assert tab.card.count() >= len(last) and (tab.plot.graph is not None) == bool(last), (who, tab.plot.message)
+    for i in range(min(8, tab.card.count())):
+        tab.card.setCurrentIndex(i)
+        assert tab.plot.graph and "chance that you remember this card now" in tab.note.text() and tab.chosen() == [tab.card.currentData()], who
+        hover(tab.plot)
+        said = []
+        insights_tab.CardInfo.exec = lambda self: (self.show(), app.processEvents(), said.append((self.text.text(), self.note.text(), self.grab().isNull())), hover(self.plot))
+        addon.showInfo = lambda text, **k: said.append((text, "", False))
+        addon.show_card_info(col.get_card(tab.card.currentData()))
+        del insights_tab.CardInfo.exec
+        assert len(said) == 1 and not said[0][2] and ("Stability (90%)" in said[0][0] or "no FSRS-7 state" in said[0][0]), (who, said)
+    for size in ((300, 200), (700, 540), (1400, 900)):
+        d.resize(*size)
+        app.processEvents()
+        assert not d.grab().isNull() and tab.note.height() >= tab.note.heightForWidth(tab.note.width()), (who, size)
+    d.reject()
+    d.deleteLater()
+    assert state == (col.mod, col.db.all("select * from cards")), "it only reads"
 
 
 def progress_of(who, cfg):
@@ -801,14 +853,17 @@ def progress_of(who, cfg):
 
 
 mine = col, mw.col
+timeless = user(2, 200, 9)  # imported reviews can have no times
+timeless.db.execute("update revlog set time = 0")
 for who, someone, cfg, dots in (
-        ("just installed Anki", user(), {}, False), ("new cards only", user(3, 30), {}, False), ("first day", user(1, 12, 1), {}, False),
+        ("just installed Anki", user(), {}, False), ("no times recorded", timeless, {}, True), ("new cards only", user(3, 30), {}, False), ("first day", user(1, 12, 1), {}, False),
         ("a few reviews", user(2, 15, 4), {}, False), ("one deck", user(1, 150, 8), {}, True), ("300 decks", user(300, 600, 6, presets=True), {}, True),
         ("SM-2, FSRS never on", user(4, 200, 8, fsrs=False), {}, True), ("only cut-off histories", user(2, 100, 8, kind=1), {}, False),
         ("only one listed deck", user(5, 300, 8), dict(onlyListedDecks=True, decks=[{"deck": "Deck <b>1</b> & more", "retention": 0.8}]), True),
         ("no deck listed", user(5, 100, 5), dict(onlyListedDecks=True), False), ("lost decks", user(4, 200, 8, gone=True), {}, True)):
     mw.col = col = someone  # SyncQuery reads col
     progress_of(who, dict(ops.DEFAULT_CONFIG, **cfg))
+    insights_of(who, dict(ops.DEFAULT_CONFIG, **cfg))
     d = addon.SettingsDialog(None, dict(ops.DEFAULT_CONFIG, **cfg), [])
     d.resize(700, 540)
     tab = d.comparison
@@ -828,6 +883,102 @@ for who, someone, cfg, dots in (
     d.reject()
     someone.close()
 col, mw.col = mine
+# ---- cards from Insights open in the browser, which needs this window closed
+mw.col = col = someone = user(2, 150, 14)
+ops.save_settings(col, ops.get_config(col))
+ops.rebuild_states(col, ops.get_config(col))
+from aqt.qt import QMessageBox  # noqa: E402
+for button, key, says in ((QMessageBox.StandardButton.Save, None, True), (QMessageBox.StandardButton.Discard, None, False),
+                          (QMessageBox.StandardButton.Cancel, None, None), (None, Q.Qt.Key.Key_Escape, None), (None, Q.Qt.Key.Key_Return, True)):
+    def reply(button=button, key=key):
+        box = next(x for x in QApplication.topLevelWidgets() if isinstance(x, QMessageBox) and x.isVisible())
+        box.button(button).click() if button else QTest.keyClick(box, key)
+    Q.QTimer.singleShot(50, reply)
+    assert settings_module.ask_to_save(None) is says, (button, key)
+real_ask, real_accept_warning, asked = settings_module.askUser, settings_module.showWarning, []
+settings_module.showWarning = lambda text, **k: asked.append(text)
+opened, real_open = [], addon.dialogs.open
+addon.dialogs.open = lambda name, *a, **k: opened.append((name, k["search"][0]))
+before = addon.get_config()
+for change, answer, saved, closes in (
+        (None, None, False, True), (lambda d: d.retention.setValue(77), True, True, True), (lambda d: d.retention.setValue(66), False, False, True),
+        (lambda d: d.retention.setValue(66), None, False, False),
+        (lambda d: d.params.setPlainText("1, 2"), True, False, False), (lambda d: d.params.setPlainText("x"), False, False, True),
+        (lambda d: setattr(d.optimize, "running", True), False, False, False), (lambda d: setattr(d.optimize, "running", True), True, False, True)):
+    def use(d):
+        d.show()
+        d.findChild(settings_module.QTabWidget).setCurrentWidget(d.insights)
+        assert d.insights.result[0].cards
+        if change:
+            change(d)
+        d.insights.table.selectRow(1)
+        d.wanted_ = d.insights.chosen()
+        d.insights.open.click()
+        assert d.isVisible() != closes, (change, answer)
+        use.cards = d.wanted_ if closes else None
+        if not closes:
+            assert d.wanted is None
+            d.optimize.running = False
+            d.reject()
+        return d.result()
+    asked.clear()
+    opened.clear()
+    settings_module.askUser = lambda text, **k: (asked.append(text), answer)[1]
+    settings_module.ask_to_save = lambda parent: (asked.append("save?"), answer)[1]
+    addon.SettingsDialog.exec = use
+    addon.on_settings()
+    assert len(asked) == (0 if change is None else 1 if closes or not answer else 2), (asked, answer)
+    assert opened == ([("Browser", f"cid:{use.cards[0]}")] if closes else []), (opened, use.cards)
+    assert (addon.get_config()["retention"] == 0.77) == saved, addon.get_config()["retention"]
+    ops.save_settings(col, before)
+del addon.SettingsDialog.exec
+addon.dialogs.open, settings_module.askUser, settings_module.showWarning = real_open, real_ask, real_accept_warning
+d = addon.SettingsDialog(None, addon.get_config(), [])  # closed while it still calculates, and an error
+insights_tab.QueryOp = type("Never", (SyncQuery,), dict(run_in_background=lambda self, **k: opened.append(self)))
+d.findChild(settings_module.QTabWidget).setCurrentWidget(d.insights)
+assert "Reading" in d.insights.plot.message and not d.insights.open.isVisible()
+d.insights.view.setCurrentIndex(1)
+assert "Reading" in d.insights.plot.message
+opened[-1].err(ValueError("no <disk>"))
+assert d.insights.plot.message == "This couldn't be calculated: no <disk>"
+d.insights.result = None
+d.reject()
+opened[-1].ok(("late", "late"))
+assert d.insights.result is None
+insights_tab.QueryOp = SyncQuery
+
+# ---- the graph on Anki's main screen
+def main_screen_shows():
+    content = types.SimpleNamespace(tree="T", stats="S")
+    addon.on_main_screen(None, content)
+    assert content.tree == "T" and content.stats.endswith("S")
+    return "fsrs7-coming-back" in content.stats
+assert addon.is_on() and not main_screen_shows(), "no card comes back today: nothing"
+cid = col.db.scalar("select id from cards")
+col.db.execute("update cards set queue = 1, type = 3, due = ? where id = ?", int(time.time()) + 5, cid)
+real_cutoff = time.time() + 5 < col.sched.day_cutoff
+assert main_screen_shows() == real_cutoff
+ops.save_settings(col, dict(addon.get_config(), showComingBack=False))
+assert not main_screen_shows(), "switched off in Settings"
+ops.save_settings(col, dict(addon.get_config(), showComingBack=True, enabled=False))
+assert not main_screen_shows(), "FSRS-7 is off"
+ops.save_settings(col, dict(addon.get_config(), enabled=True))
+real_html, addon.main_screen.html = addon.main_screen.html, lambda col: 1 / 0
+assert not main_screen_shows(), "an error doesn't stop Anki's main screen"
+addon.main_screen.html, refreshed = real_html, []
+mw.state, mw.deckBrowser = "deckBrowser", types.SimpleNamespace(refresh=lambda: refreshed.append(1))
+addon.apply_settings(dict(addon.get_config(), showComingBack=False))
+assert refreshed == [1] and "showComingBack" not in col.get_config(ops.SCRIPT_KEY)
+mw.state = "overview"
+addon.apply_settings(dict(addon.get_config(), showComingBack=True))
+assert refreshed == [1]
+del mw.deckBrowser
+for on in (True, False):
+    d = addon.SettingsDialog(None, dict(addon.get_config(), showComingBack=on), [])
+    assert d.coming_back.isChecked() == on == d.value()["showComingBack"]
+someone.close()
+col, mw.col = mine
+
 # My progress in words
 def result(n=0, expected=None, right=None, luck=None, new=0, month=(0, None, None, None), **more):
     return types.SimpleNamespace(**{**dict(answers={1: (n, expected, right, luck), 7: month, 30: month}, new=new, unseen=0, cards=820, known=640.4, days=[2, 1, 0],
@@ -882,7 +1033,7 @@ if len(sys.argv) > 2:  # screenshots
 
 
 def save_in_settings(**changes):
-    addon.SettingsDialog = lambda parent, cfg, names: types.SimpleNamespace(
+    addon.SettingsDialog = lambda parent, cfg, names: types.SimpleNamespace(wanted=None, 
         exec=lambda: True, deleteLater=lambda: None, value=lambda: dict(cfg, **changes))
     tips.clear()
     addon.on_settings()
@@ -1225,7 +1376,7 @@ undone = col.undo()
 addon.on_undo(undone)
 addon.on_operation(undone.changes, None)
 assert not opened and col.get_card(many[8]).custom_data == as_answered, "undone in one step"
-mw.state = "deckBrowser"
+mw.state = "overview"
 
 # ------------------------------------------------------------------ renaming a deck, in one undo step
 save_in_settings(decks=[{"deck": "Exam", "maxInterval": 60}])
@@ -1488,6 +1639,16 @@ for w in (addon.ProgressDialog(None, addon.get_config()), addon.RescheduleDialog
 plot = sys.modules["fsrs7_sync.charts"].Plot()
 high = Q.QFontMetricsF(plot.small()).height()
 assert plot.margins()[0] > high + 10 and plot.margins()[1] > high + 5
+one_line = plot.margins()[0]
+plot.show_graph(insights_tab.SimpleNamespace(
+    x=[0, 1], series=[charts.line(name, "seven", [0.5, 0.9]) for name in ("Chance to remember", "Long-term part", "Short-term part", "Desired retention")],
+    steps=[0, 1], low=0, high=1, form=charts.percent, ends=False))
+plot.resize(3000, 400)
+assert [line for *_, line in plot.legend()] == [0] * 4 and plot.area().top() == one_line
+plot.resize(300, 400)  # they need more lines, and the graph starts below those
+lines = plot.legend()[-1][2]
+assert lines and plot.area().top() >= 10 + (lines + 1) * high, (lines, plot.area())
+assert all(x + 22 + Q.QFontMetricsF(plot.small()).horizontalAdvance(s.name) <= 300 or x == plot.left() for s, x, _ in plot.legend())
 app.setFont(normal)
 
 # ------------------------------------------------------------------ deck names aren't HTML

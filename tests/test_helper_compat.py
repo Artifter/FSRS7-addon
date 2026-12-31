@@ -93,7 +93,7 @@ class Progress:
 
 
 mw = QMainWindow()
-mw.state = "deckBrowser"
+mw.state = "overview"
 mw.col = col
 mw.addonManager = AddonManager()
 mw.taskman = Taskman()

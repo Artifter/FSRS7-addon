@@ -115,6 +115,15 @@ def apart(w, st):
     return days(slow, w[26], s / math.exp((d - 5) * (w[32] - 0.3))), days(fast, w[25], sf)
 
 
+def alone(w, t, st):
+    """The chance to remember by the long-term and by the short-term memory alone;
+    `retrievability` is their weighted mean."""
+    s, sf, d = max(st[0], S_MIN), max(st[1], S_MIN), _c(st[2], D_MIN, D_MAX)
+    slow = -_c(w[24], 0.01, 0.95)
+    factor = w[26] ** (1 / slow) - 1
+    return (1 + factor * math.exp((d - 5) * (w[32] - 0.3)) * (max(t, 0) / s)) ** slow, _fast_recall(w, t, sf)
+
+
 def from_s90(w, target, d=5.0):
     """State with the initial slow/fast shape whose 90% interval is `target`."""
     target = _c(target, S_MIN, S_MAX)

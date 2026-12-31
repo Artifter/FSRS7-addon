@@ -179,18 +179,61 @@ function fsrs7Schedule() {
     delete cd.s7; delete cd.f7; delete cd.d7; delete cd.t7;
   }
 
-  // Anki-like fuzz, deterministic per card via ctx.seed.
-  function fuzz(ivl) {
-    if (!C.fuzz || ivl < 2.5) return Math.round(ivl);
+  // The days around an interval that are close enough, as in Anki.
+  function around(ivl) {
+    if (ivl < 2.5) return [Math.round(ivl), Math.round(ivl)];
     var ranges = [[2.5, 7, 0.15], [7, 20, 0.1], [20, Infinity, 0.05]];
     var delta = 1;
     for (var i = 0; i < ranges.length; i++) {
       var r = ranges[i];
       delta += r[2] * Math.max(Math.min(ivl, r[1]) - r[0], 0);
     }
-    var lo = Math.max(2, Math.round(ivl - delta)), hi = Math.round(ivl + delta);
-    var x = Math.sin(seed + 1) * 10000; x = x - Math.floor(x);
-    return Math.floor(lo + x * (hi - lo + 1));
+    return [Math.max(2, Math.round(ivl - delta)), Math.round(ivl + delta)];
+  }
+  // One of these days, always the same for the same card and answer.
+  var x = Math.sin(seed + 1) * 10000; x = x - Math.floor(x);
+  function fuzz(ivl, least) {
+    if (!C.fuzz) return Math.round(ivl);
+    var day = balanced(ivl, least), a = around(ivl);
+    return day || Math.floor(a[0] + x * (a[1] - a[0] + 1));
+  }
+
+  // Load balancing by Anki's rules (rslib load_balancer.rs): busy days are unlikely,
+  // easy days stay easier, and cards of one note keep apart. A script can't see how many
+  // cards are due; on a computer the add-on counts them just before (balance.py). Without
+  // that, or if it is about another card, nothing is balanced.
+  function balanced(ivl, least) {
+    var L = typeof window !== "undefined" && window.fsrs7Load;
+    if (!L || L.seed !== String(ctx.seed) || Math.floor(ivl) > 90 || least > 90) return 0;
+    least = Math.min(least, maxIvl);
+    var a = around(Math.min(Math.max(ivl, least), maxIvl));
+    var lo = Math.min(Math.max(a[0], least), maxIvl), hi = Math.min(Math.max(a[1], least), maxIvl);
+    if (lo === hi && hi > 2 && hi < maxIvl) hi++;
+    if (L.counts[hi] === undefined) return 0;
+    var total = 0, share = 0, sum = 0, weights = [], d;
+    function easy(d) { return L.easy[(L.weekday + d) % 7]; }
+    for (d = lo; d <= hi; d++) { total += L.counts[d]; share += easy(d); }
+    for (d = lo; d <= hi; d++) {
+      var n = L.counts[d], e = easy(d), weight = 1;
+      if (n) {
+        // "Reduced": at most half as full as the other days
+        if (e === 0.5) e = share - 0.5 <= 0 || n / 0.5 > (total - n) / (share - 0.5) ? 0.0001 : 1;
+        weight = Math.pow(1 / n, 2.15) * Math.pow(1 / d, 3) * e;
+        for (var j = 0; j < L.siblings.length; j++) {
+          var apart = Math.abs(d - L.siblings[j]);
+          if (apart < 5) weight *= apart ? apart / 5 : 0.000001;
+        }
+      }
+      weights.push(weight);
+      sum += weight;
+    }
+    if (!isFinite(sum) || !(sum > 0)) return 0;
+    var left = x * sum;
+    for (d = lo; d < hi; d++) {
+      left -= weights[d - lo];
+      if (left < 0) break;
+    }
+    return d;
   }
 
   // Anki's own memory state (FSRS-6 when FSRS is on, absent when off) is never
@@ -272,7 +315,8 @@ function fsrs7Schedule() {
       k = kind(n);
     }
     if (k === "review") {
-      days[nm] = { st: n.review, ivl: Math.min(Math.max(fuzz(ivl), 1), maxIvl) };
+      var worse = nm === "good" ? days.hard : nm === "easy" ? days.good : null;
+      days[nm] = { st: n.review, ivl: Math.min(Math.max(fuzz(ivl, worse ? worse.ivl + 1 : 1), 1), maxIvl) };
     }
   }
   // The same for whole days: hard < good < easy, like Anki, up to the maximum.

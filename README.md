@@ -25,6 +25,8 @@ It also predicts your memory better, mostly for same-day reviews. In the [srs-be
 
 ![The My progress window](docs/screenshots/my-progress.png)
 
+Under the deck list you can see when today's cards come back. **Settings › Insights** lists the cards that cost you the most time without sticking, and draws how the memory of a card faded and recovered with every review.
+
 ## Compare it with FSRS-6
 
 Not sure it's better for you? **Settings › Compare with FSRS-6** checks both against your own past reviews, and shows how many cards each would give you over the next 30 days. Looking doesn't change anything.
@@ -61,7 +63,8 @@ You can also right-click a card to see its FSRS-7 values, add them as columns in
 
 ## Good to know
 
-- Desired retention, maximum interval, learning steps, Easy Days and the load balancer in Deck Options stop working. You set retention and maximum interval in the add-on instead. Daily limits, card order, burying and leeches work as usual.
+- Desired retention, maximum interval and learning steps in Deck Options stop working. You set retention and maximum interval in the add-on instead. Daily limits, card order, burying and leeches work as usual.
+- Load balancing and Easy Days work as in Anki when you study or move cards on a computer. A phone can't count your due cards for FSRS-7, so there due dates are only spread out at random.
 - If you prefer your own learning steps, switch off "Let FSRS-7 choose learning and relearning delays" in **Settings**.
 - Don't use "Reschedule cards on change" in Deck Options while FSRS-7 is on. It moves your cards back to FSRS-6 dates. If that happens, move them again as in step 4.
 - Anki's own statistics still show FSRS-6 values.

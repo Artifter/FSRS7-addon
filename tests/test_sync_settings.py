@@ -98,7 +98,7 @@ class Computer(Device):
         super().__init__(user)
         Computer.count += 1
         self.mw = mw = QMainWindow()
-        mw.state = "deckBrowser"
+        mw.state = "overview"
         folder = tempfile.mkdtemp()
         mw.col, mw.update_undo_actions = self.col, lambda: None
         mw.form = types.SimpleNamespace(menuTools=QMenu())
