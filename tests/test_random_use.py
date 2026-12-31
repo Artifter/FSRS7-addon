@@ -188,7 +188,7 @@ class World:
         own = sys.modules["fsrs7_sync.optimizer"].clip(own)
         what = r.choice(["values", "params", "decks", "off", "resume", "resume", "pause"])
         if what == "values":
-            self.settings(retention=round(r.uniform(0.75, 0.97), 3), maxInterval=r.choice([7, 60, 36500]),
+            self.settings(retention=round(r.uniform(0.75, 0.97), 3), maxInterval=r.choice([7, 60, 36500]), risingRetention=r.random() < 0.5,
                           fuzz=r.random() < 0.5, fsrsLearningSteps=r.random() < 0.7)
         elif what == "params":
             self.settings(params=own)

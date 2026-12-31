@@ -321,7 +321,7 @@ assert "up to date" in told[-1] and col.get_config(ops.CONFIG_KEY) == kept, told
 training.optimizer = real_optimizer
 
 # half percents in the check
-half = types.SimpleNamespace(reviews=20, learning=0, early=0, recall=18.0, retention=0.875, anki_retention=0.88)
+half = types.SimpleNamespace(reviews=20, learning=0, early=0, recall=18.0, wanted=17.5, retention=0.875, anki_retention=0.88)
 text = addon.check_report(types.SimpleNamespace(problems=[], only=False, unknown=0, cards=30, wrong=0, missing=0, enabled=True, decks={"A": half}))
 assert "about 90% of them now (your target: 87.5%)" in text and "Deck Options say 88% desired retention, but FSRS-7 uses the 87.5% from" in text, text
 
@@ -395,6 +395,12 @@ for on in (True, False):  # the label on the cards, also in settings from before
     d.details.setChecked(True)
     assert d.value() == dict(full, showLabel=not on, showDetails=True) and '"showDetails": true' in ops.build_block(d.value()) and f'"showLabel": {json.dumps(not on)}' in ops.build_block(d.value())
 assert ops.DEFAULT_CONFIG["showLabel"] and not ops.DEFAULT_CONFIG["showDetails"] and ops.validate(dict(full, showLabel="yes")) and ops.without_damage(dict(full, showLabel=None))["showLabel"]
+d = addon.SettingsDialog(None, dict(full, retention=0.85, risingRetention=False), names)
+assert d.rising_note.isHidden() and not d.value()["risingRetention"]
+d.rising.setChecked(True)
+assert not d.rising_note.isHidden() and d.value()["risingRetention"] and "about 80%" in d.rising_note.text() and "about 88%" in d.rising_note.text()
+d.retention.setValue(90)
+assert "about 85%" in d.rising_note.text() and "about 93%" in d.rising_note.text(), "follows the retention in the window"
 d = addon.SettingsDialog(None, full, names)
 d.enabled.setChecked(False)
 d.retention.setValue(85.5)
@@ -1698,7 +1704,7 @@ for on in (True, False):
     ops.save_settings(col, dict(ops.get_config(col), enabled=on))
     addon.show_card_info(new.cards()[0])
     assert "with its next answer" in said[-1] and "Repair" not in said[-1] and ("once FSRS-7 is on" in said[-1]) != on, said[-1]
-half = types.SimpleNamespace(learning=1, reviews=1, recall=1.6, early=1, retention=0.875, anki_retention=0.8)
+half = types.SimpleNamespace(learning=1, reviews=1, recall=1.6, wanted=1.75, early=1, retention=0.875, anki_retention=0.8)
 facts = dict(problems=[], cards=1, wrong=0, missing=0, unknown=0, only=False, decks={"A": half})
 report = addon.check_report(types.SimpleNamespace(**facts, enabled=True))
 assert "1 card compared" in report and "1 review, 1 learning" in report and "80% desired retention" in report and "Move my cards" in report, report

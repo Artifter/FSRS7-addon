@@ -97,6 +97,12 @@ def interval(w, st, dr):
     return (lo + hi) / 2
 
 
+def rising(dr, st):
+    """The desired retention for one card if it rises with stability: 3 points more for ten
+    times the long-term stability, `dr` itself at 50. Never pushed below 60% or above 97%."""
+    return _c(dr + 0.03 * math.log10(max(st[0], 0.01) / 50), min(dr, 0.6), max(dr, 0.97))
+
+
 def s90(w, st):
     return interval(w, st, 0.9)
 

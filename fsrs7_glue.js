@@ -286,7 +286,7 @@ function fsrs7Schedule() {
     if (!h) continue;
     var n = h.obj[h.key], k = kind(n);
     var mem = ankiMemory(n);
-    var ivl = FSRS7.interval(w, next, dr);
+    var ivl = FSRS7.interval(w, next, C.risingRetention ? FSRS7.rising(dr, next) : dr);
     // Difficulty also shapes the forgetting curve, so with some parameters FSRS-7
     // gives a better answer a shorter interval. Where it decides every answer,
     // none may bring the card back sooner than the answer below it.

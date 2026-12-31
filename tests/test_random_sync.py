@@ -126,7 +126,7 @@ def play(user, seed):
             own[14] = own[22] = 1.0
             own = sys.modules[addon.__name__ + ".optimizer"].clip(own)
             names = rng.sample([d.col.decks.name(x) for x in decks], rng.randint(0, 2))
-            d.change(retention=round(rng.uniform(0.8, 0.95), 2), **rng.choice([
+            d.change(retention=round(rng.uniform(0.8, 0.95), 2), risingRetention=rng.random() < 0.5, **rng.choice([
                 {}, {"params": own}, {"onlyListedDecks": bool(names) and rng.random() < 0.3,
                                       "decks": [{"deck": n, "params": own} for n in names]}]))
         elif addon and what == "pause":

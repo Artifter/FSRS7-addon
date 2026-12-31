@@ -46,7 +46,7 @@ def memory_graph(m):
     return SimpleNamespace(
         x=m.x, ticks=[(i + 0.5, duration(gap / insights.DAY)) for i, gap in enumerate(m.gaps)], heads=heads, now=m.now_x,
         series=[line("Chance to remember", "seven", m.whole), line("Long-term part", "third", m.long),
-                line("Short-term part", "six", m.short), line("Desired retention", None, [m.retention] * len(m.x), dashed=True)],
+                line("Short-term part", "six", m.short), line("Desired retention", None, m.wanted, dashed=True)],
         **from_low(m.whole + m.long + m.short), ends=True, sparse=False)
 
 

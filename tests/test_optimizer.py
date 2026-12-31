@@ -377,7 +377,7 @@ check(backed([]) == backed(waits(500, 10)) == (False, 0) == backed(waits(500, fa
 check(backed(waits(19, far / 2 + 1) + waits(90, far / 2 - 1)) == (False, 19) and backed(waits(20, far / 2 + 1)) == (True, 20), "20 did")
 check(backed(waits(19, 2, 1) + waits(900, 0.01, 1)) == (False, 0) and backed(waits(20, 2, 1)) == (True, 0) and backed(waits(12, 2, 1) + waits(8, far)) == (True, 8), "or were forgotten, but not within minutes")
 check(backed([], W)[0] and backed([], [*W[:2], W[2] * 1.05, *W[3:]])[0], "usual intervals need nothing")
-check(backed([], s=types.SimpleNamespace(retention=0.85, max_interval=int(usual)))[0] and backed([], s=types.SimpleNamespace(retention=0.99, max_interval=36500))[0], "nor short ones")
+check(backed([], s=types.SimpleNamespace(retention=0.85, rising=False, max_interval=int(usual)))[0] and backed([], s=types.SimpleNamespace(retention=0.99, rising=False, max_interval=36500))[0], "nor short ones")
 hard = [W[0], W[2] * 3, *W[2:]]
 check(training.first_good(hard, at85) == fsrs7.interval(hard, fsrs7.init_state(hard, 2), 0.85) > usual, "a long Hard makes Good as long, as in the script")
 days = f"{far:,.0f} days"

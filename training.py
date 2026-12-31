@@ -34,8 +34,8 @@ def described(cards, cutoff, searched=False):
 def first_good(params, s):
     """Days until a new card comes back after Good (s: what applies to its deck). As in the
     script, never sooner than after Again or Hard."""
-    return min(s.max_interval, max(
-        fsrs7.interval(params, fsrs7.init_state(params, rating), s.retention) for rating in (1, 2, 3)))
+    states = [fsrs7.init_state(params, rating) for rating in (1, 2, 3)]
+    return min(s.max_interval, max(fsrs7.interval(params, st, ops.retention_for(s, st)) for st in states))
 
 
 def tried(params, cards, s):

@@ -75,6 +75,12 @@ var FSRS7 = (function () {
     return clamp((lo + hi) / 2, 0, S_MAX);
   }
 
+  // The desired retention for one card if it rises with stability: 3 points more for ten
+  // times the long-term stability, `dr` itself at 50. Never pushed below 60% or above 97%.
+  function rising(dr, st) {
+    return clamp(dr + 0.03 * Math.log(Math.max(st.s, 0.01) / 50) / Math.LN10, Math.min(dr, 0.6), Math.max(dr, 0.97));
+  }
+
   // Days until each of the two memories alone falls to 90%. The state's own numbers
   // can't be compared: at t = s the slow curve is at w[26], at t = f the fast one at w[25].
   function apart(w, st) {
@@ -103,5 +109,5 @@ var FSRS7 = (function () {
     return { s: clamp(kk, S_MIN, S_MAX), f: clamp(0.8 * kk, S_MIN, S_MAX), d: base.d };
   }
 
-  return { step: step, interval: interval, retrievability: retrievability, fromS90: fromS90, apart: apart };
+  return { step: step, interval: interval, rising: rising, retrievability: retrievability, fromS90: fromS90, apart: apart };
 })();

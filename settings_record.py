@@ -75,6 +75,8 @@ def differences(a, b):
     for key, name, form in names:
         if key in a and key in b and a[key] != b[key]:
             out.append(f"{name} {form.format(a[key])} instead of {form.format(b[key])}")
+    if bool(a.get("risingRetention")) != bool(b.get("risingRetention")):
+        out.append("retention that rises with stability " + ("on" if a.get("risingRetention") else "off"))
     if a.get("params") != b.get("params"):
         out.append("optimized parameters")
     if a.get("decks") != b.get("decks") or a.get("onlyListedDecks") != b.get("onlyListedDecks"):

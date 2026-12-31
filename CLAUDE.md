@@ -41,7 +41,7 @@ Keep these outside the repository. The sources this add-on follows, worth having
 PYTHON=~/ankienv/bin/python tests/run_all.sh ~/fsrs-helper
 ```
 
-`build.sh` makes `fsrs7_sync.ankiaddon`. `run_all.sh` builds it, runs all 23 tests on it in about 3 minutes and
+`build.sh` makes `fsrs7_sync.ankiaddon`. `run_all.sh` builds it, runs all 24 tests on it in about 3 minutes and
 shows the output of what failed. Run it before every merge to `main`, and with another seed (second argument) after
 larger changes. While working, run single tests; `docs/TECHNICAL.md` lists what each one is for:
 
@@ -51,7 +51,7 @@ QT_QPA_PLATFORM=offscreen ~/ankienv/bin/python tests/test_ui.py .
 
 | You changed | Run at least |
 |---|---|
-| the script (`*.js`) | `test_script.js` (node), `test_e2e.py`, `replay_check.py`, `test_real_anki.py` |
+| the script (`*.js`) | `test_script.js` (node), `test_rising.py`, `test_e2e.py`, `replay_check.py`, `test_real_anki.py` |
 | `balance.py` | `test_balance.py`, `test_e2e.py`, `test_real_anki.py` |
 | `fsrs7.py`, `optimizer.py`, `training.py` | `test_math.py`, `test_optimizer.py` |
 | `collection_ops.py` | `test_e2e.py`, `test_random_use.py`, `test_ui.py` |
@@ -108,6 +108,7 @@ QT_QPA_PLATFORM=offscreen ~/ankienv/bin/python tests/test_ui.py .
 ## The same thing in two places: change both
 - formulas: `fsrs7_core.js` and `fsrs7.py` (and, written out for speed, `batch_loss_grad` in `optimizer.py`)
 - the range of days: `around()` in `fsrs7_glue.js` and `fuzz_range()` in `collection_ops.py`
+- retention that rises with stability: `rising()` in `fsrs7_core.js` and `fsrs7.py`; intervals come from `interval_for()` in `collection_ops.py`
 - load balancing: `balanced()` in `fsrs7_glue.js` and `weights()`/`pick()` in `balance.py`
 - texts: `README.md` and `docs/ankiweb-description.md`
 

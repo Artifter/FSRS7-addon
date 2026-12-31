@@ -32,23 +32,24 @@ SCRIPT_KEY = "cardStateCustomizer"
 BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
 END = "// ==== END FSRS7-SYNC ===="
 CD_KEYS = ("s7", "f7", "d7", "t7")
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
-SCRIPT_VERSION = 8
+SCRIPT_VERSION = 9
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_SUSPENDED = -1
 TYPE_REVIEW = 2
 
 # settings the scheduler script reads
-SCRIPT_KEYS = ("enabled", "params", "retention", "maxInterval", "fuzz", "fsrsLearningSteps",
+SCRIPT_KEYS = ("enabled", "params", "retention", "risingRetention", "maxInterval", "fuzz", "fsrsLearningSteps",
                "minLearningSecs", "onlyListedDecks", "decks", "showLabel", "showDetails")
 
 DEFAULT_CONFIG = {
     "enabled": True,
     "params": fsrs7.DEFAULT_PARAMETERS,
     "retention": 0.9,
+    "risingRetention": False,  # aim lower for young cards and higher for mature ones (fsrs7.rising)
     "maxInterval": 36500,
     "fuzz": True,
     # FSRS-7 decides learning/relearning delays and when cards graduate.
@@ -167,7 +168,7 @@ def validate(cfg):
         return "maxInterval must be a whole number of days between 1 and 36500."
     if not (_whole(cfg.get("minLearningSecs")) and 1 <= cfg["minLearningSecs"] < 86400):
         return "minLearningSecs must be a whole number of seconds between 1 and 86399."
-    for key in ("enabled", "fuzz", "fsrsLearningSteps", "onlyListedDecks",
+    for key in ("enabled", "risingRetention", "fuzz", "fsrsLearningSteps", "onlyListedDecks",
                 "optimizerSchedulingPenalties", "showLabel", "showDetails", "showComingBack"):
         if not isinstance(cfg.get(key), bool):
             return f"{key} must be true or false."
@@ -328,11 +329,22 @@ def deck_rule(cfg, deck_name):
 
 
 def settings_for(cfg, deck_name):
-    """What applies to a deck: covered, params, retention, max_interval."""
+    """What applies to a deck: covered, params, retention, rising, max_interval."""
     rule = deck_rule(cfg, deck_name)
     pick = {**cfg, **(rule or {})}
     return SimpleNamespace(covered=bool(rule) or not cfg.get("onlyListedDecks"), params=pick["params"],
-                           retention=pick["retention"], max_interval=int(pick["maxInterval"]))
+                           retention=pick["retention"], rising=cfg.get("risingRetention", False),
+                           max_interval=int(pick["maxInterval"]))
+
+
+def retention_for(deck, st):
+    """The desired retention for a card in this state. deck: from settings_for."""
+    return fsrs7.rising(deck.retention, st) if deck.rising else deck.retention
+
+
+def interval_for(deck, st):
+    """FSRS-7's interval in days for a card in this state."""
+    return fsrs7.interval(deck.params, st, retention_for(deck, st))
 
 
 # ---------------------------------------------------------------- per-card data
@@ -616,7 +628,7 @@ def planned_moves(col, cfg, progress=None):
             h = hists[cid]
             st = history.replay(fsrs7, deck.params, h) if h["complete"] else state_of(col, col.get_card(cid), h, deck.params)
             moves.append((name, cid in by_hand, old, old_ivl, (
-                cid, did, fsrs7.interval(deck.params, st, deck.retention), days_since(h["revs"][-1][0], cutoff_ms),
+                cid, did, interval_for(deck, st), days_since(h["revs"][-1][0], cutoff_ms),
                 cfg["fuzz"], deck.max_interval)))
     return SimpleNamespace(cards=moves, today=today, balancer=balance.Balancer(col) if balance.is_on(col, cfg) else None)
 
@@ -690,7 +702,7 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None,
         if cid in by_hand:
             out.kept += 1
         else:
-            moving[cid] = card, (cid, card.odid or card.did, fsrs7.interval(deck.params, st, deck.retention),
+            moving[cid] = card, (cid, card.odid or card.did, interval_for(deck, st),
                                  days_since(last, cutoff_ms), cfg["fuzz"], deck.max_interval)
             continue
         out.due_after += old <= today
@@ -728,8 +740,8 @@ def check_collection(col, progress=None):
     """Compare every card with its review history and explain what is due (read only).
 
     Returns: problems [text], cards (compared), wrong (of those, how many would come
-    back at a clearly different time), decks {name: learning, reviews, recall (sum over
-    them), early (reviews due before FSRS-7 would show them), retention, anki_retention},
+    back at a clearly different time), decks {name: learning, reviews, recall and wanted (sums
+    over them), early (reviews due before FSRS-7 would show them), retention, anki_retention},
     only (not all decks are looked at), unknown (due cards without a usable history)."""
     cfg, now = get_config(col), time.time()
     today, cutoff = col.sched.today, col.sched.day_cutoff
@@ -762,21 +774,22 @@ def check_collection(col, progress=None):
             continue
         found, last = card_state(card), h["revs"][-1][0] / 1000
         st = state_of(col, card, h, deck.params)
-        ivl = fsrs7.interval(deck.params, st, deck.retention)
+        ivl = interval_for(deck, st)
         out.cards += 1
         if found is None:
             out.missing += 1
         elif h["complete"]:
-            stored = fsrs7.interval(deck.params, found[0], deck.retention)
+            stored = interval_for(deck, found[0])
             out.wrong += abs(stored - ivl) > max(0.5, 0.15 * ivl)
         if not learning and not review:
             continue
         if home not in anki_retention:
             anki_retention[home] = anki_options(col, home).retention
         d = out.decks.setdefault(name, SimpleNamespace(
-            learning=0, reviews=0, recall=0.0, early=0, retention=deck.retention, anki_retention=anki_retention[home]))
+            learning=0, reviews=0, recall=0.0, wanted=0.0, early=0, retention=deck.retention, anki_retention=anki_retention[home]))
         d.learning += learning
         d.reviews += review
+        d.wanted += retention_for(deck, found[0] if found else st)
         d.recall += fsrs7.retrievability(deck.params, max(0.0, (now - last) / 86400), found[0] if found else st)
         shortest = min(fuzz_range(ivl)[0], deck.max_interval)
         # (in a filtered deck `due` is only the place in it)
@@ -1055,7 +1068,7 @@ def card_fsrs7_interval(col, card, cfg=None):
     found = current_state(col, card, deck.params)
     if found is None:
         return None
-    return min(fsrs7.interval(deck.params, found[0], deck.retention), float(deck.max_interval))
+    return min(interval_for(deck, found[0]), float(deck.max_interval))
 
 
 def equivalent_power_stability(interval, retention, decay):
@@ -1132,7 +1145,7 @@ def card_fsrs7_info(col, card, cfg=None):
     """FSRS-7 numbers for one card (read only)."""
     cfg = cfg or get_config(col)
     deck = settings_for(cfg, col.decks.name(card.odid or card.did))
-    w, dr = deck.params, deck.retention
+    w = deck.params
     found = current_state(col, card, w)
     if found is None:
         return None
@@ -1145,7 +1158,7 @@ def card_fsrs7_info(col, card, cfg=None):
         "short": short,
         "difficulty": st[2],
         "retrievability": fsrs7.retrievability(w, elapsed, st),
-        "interval": min(max(fsrs7.interval(w, st, dr), cfg["minLearningSecs"] / 86400), deck.max_interval),
-        "retention": dr,
+        "interval": min(max(interval_for(deck, st), cfg["minLearningSecs"] / 86400), deck.max_interval),
+        "retention": retention_for(deck, st),
         "last_answer": t7,
     }

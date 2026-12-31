@@ -85,7 +85,7 @@ def memory(col, cid, cfg, now=None):
     """The chance to remember a card after each of its last GAPS answers, until it is due or
     now. None for a card without answers.
     x: answer number + share of the time until the next one; at: that time in seconds;
-    whole, long, short: the chance, and that of its two parts alone; gaps: seconds."""
+    whole, long, short: the chance, and that of its two parts alone; wanted: the desired retention; gaps: seconds."""
     now = now or time.time()
     try:
         card = col.get_card(cid)
@@ -103,7 +103,7 @@ def memory(col, cid, cfg, now=None):
     due, last = due_time(col, card), states[-1]
     end = max(now, due, last[0] + 60)
     shown = states[-GAPS:]
-    m = SimpleNamespace(x=[], at=[], after=[], whole=[], long=[], short=[], gaps=[], answers=len(revs), shown=len(shown),
+    m = SimpleNamespace(x=[], at=[], after=[], whole=[], long=[], short=[], wanted=[], gaps=[], answers=len(revs), shown=len(shown),
                         due=due, now=now, suspended=card.queue == ops.QUEUE_SUSPENDED, retention=deck.retention)
     for i, (t, rating, state) in enumerate(shown):
         gap = (shown[i + 1][0] if i + 1 < len(shown) else end) - t
@@ -117,6 +117,7 @@ def memory(col, cid, cfg, now=None):
             m.whole.append(fsrs7.retrievability(w, gap * part / DAY, state))
             m.long.append(long)
             m.short.append(short)
+            m.wanted.append(ops.retention_for(deck, state))
     m.now_x = len(shown) - 1 + min(1, max(0, now - last[0]) / m.gaps[-1])
     m.chance = fsrs7.retrievability(w, max(0, now - last[0]) / DAY, last[2])
     m.when_due = fsrs7.retrievability(w, max(0, due - last[0]) / DAY, last[2])

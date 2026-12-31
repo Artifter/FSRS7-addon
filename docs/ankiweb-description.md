@@ -68,6 +68,8 @@ Everything is in one window and syncs to your other devices.
 
 A deck can have its own retention, maximum interval and parameters. That's handy before an exam, when you want a shorter maximum. Move the deck's cards afterwards, so the new maximum applies to them too.
 
+**Experimental:** **Settings** can aim lower for young cards and higher for mature ones. The idea is to spend less time for nearly the same knowledge, but it isn't proven in real use. It's off unless you tick it. Move your cards afterwards.
+
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/decks.png">
 
 You can also right-click a card to see its FSRS-7 values, add them as columns in the browser, or use **Check my cards** to find out why cards are due.

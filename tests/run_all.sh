@@ -43,7 +43,7 @@ t() { local name=$1; shift; r "$name" "$P" "tests/test_$name.py" "$@"; }
   r replay "$P" tests/replay_check.py . "$T/reviews.csv" --cards 40
 ) &
 (
-  t e2e "$B"; t history .; t log_snapshot .; t balance "$B"; t math .; r script node tests/test_script.js .
+  t e2e "$B"; t history .; t log_snapshot .; t balance "$B"; t rising "$B"; t math .; r script node tests/test_script.js .
   t comparison "$B"; t knowledge "$B"; t insights "$B"; t random_use . 60
 ) &
 ( export LOGNAME=fsrs7a USER=fsrs7a; t real_anki "$B"; t optimizer "$B"; t real_sync . ) &

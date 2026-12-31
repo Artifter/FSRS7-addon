@@ -277,7 +277,7 @@ def check_report(out):
         n = d.learning + d.reviews
         early += d.early
         lines.append(f"{name}: {d.reviews:,} review{'' if d.reviews == 1 else 's'}, {d.learning:,} learning. You would remember about "
-                     f"{d.recall / n:.0%} of them now (your target: {percent(d.retention)}).")
+                     f"{d.recall / n:.0%} of them now (your target: {percent(round(d.wanted / n, 3))}).")
         if out.enabled and d.anki_retention and abs(d.anki_retention - d.retention) > 0.001:
             lines.append(f"    Deck Options say {percent(d.anki_retention)} desired retention, but FSRS-7 uses the "
                          f"{percent(d.retention)} from the add-on's settings.")

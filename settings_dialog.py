@@ -11,7 +11,7 @@ from aqt.qt import (
 from aqt.utils import askUser, showWarning
 
 from . import collection_ops as ops
-from . import training
+from . import fsrs7, training
 from .charts import ComparisonTab
 from .insights_tab import InsightsTab
 from .pick import narrow, pick
@@ -263,6 +263,8 @@ class SettingsDialog(QDialog):
 
         self.enabled = _check("Schedule with FSRS-7", cfg["enabled"])
         self.retention = _percent(cfg["retention"])
+        self.rising = _check("Aim lower for young cards and higher for mature ones (experimental)", cfg["risingRetention"])
+        self.rising_note = _Note("")
         self.max_interval = _number(cfg["maxInterval"], 1, 36500, " days")
         self.fuzz = _check("Spread out due dates a little and even out busy days", cfg["fuzz"])
         self.steps = _check("Let FSRS-7 choose learning and relearning delays", cfg["fsrsLearningSteps"])
@@ -324,7 +326,7 @@ class SettingsDialog(QDialog):
 
         tabs = self.tabs = QTabWidget()
         tabs.addTab(_tab(
-            self.enabled, ("Desired retention:", self.retention), ("Maximum interval:", self.max_interval),
+            self.enabled, ("Desired retention:", self.retention), self.rising, self.rising_note, ("Maximum interval:", self.max_interval),
             self.fuzz, self.steps, ("Shortest learning delay:", self.min_secs),
             self.label, self.details, self.coming_back, _Note("These replace the retention, maximum interval and learning steps in Deck Options. "
                   "They sync to your other devices."),
@@ -360,9 +362,19 @@ class SettingsDialog(QDialog):
         self.coverage.currentIndexChanged.connect(lambda _: self.rules_changed())
         for field in (self.retention, self.max_interval):
             field.valueChanged.connect(lambda _: self.follow_shared())
+        for changed in (self.retention.valueChanged, self.rising.toggled):
+            changed.connect(lambda _: self.explain_rising())
+        self.explain_rising()
         self.follow_shared()
         self.rules_changed()
         self.opened, self.wanted = self.value(), None
+
+    def explain_rising(self):
+        """What the option does with the retention in the window."""
+        young, mature = (fsrs7.rising(self.retention.value() / 100, (s, s, 5)) for s in (1, 500))
+        self.rising_note.setText(f"Cards you just learned come back at about {young:.0%}, cards you have known for long at about "
+                                 f"{mature:.0%}. Move your cards afterwards, so it applies to them too.")
+        self.rising_note.setVisible(self.rising.isChecked())
 
     def browse(self, cards):
         """Open cards in Anki's browser. It can't be used while this window is open."""
@@ -474,6 +486,7 @@ class SettingsDialog(QDialog):
         shown = [float(f"{x:g}") for x in self.cfg["params"]]
         return dict(
             self.cfg, enabled=self.enabled.isChecked(), retention=round(self.retention.value() / 100, 4),
+            risingRetention=self.rising.isChecked(),
             maxInterval=self.max_interval.value(), fuzz=self.fuzz.isChecked(),
             fsrsLearningSteps=self.steps.isChecked(), minLearningSecs=self.min_secs.value(),
             showLabel=self.label.isChecked(), showDetails=self.details.isChecked(), showComingBack=self.coming_back.isChecked(),

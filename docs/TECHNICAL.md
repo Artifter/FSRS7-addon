@@ -55,6 +55,19 @@ Saved in the collection, so they sync. **Schedule with FSRS-7** off does the sam
 - **Shortest learning delay** (60 s) only matters while FSRS-7 chooses the learning
   delays. With that off, the learning and relearning steps in Deck Options apply.
 
+## Retention that rises with stability
+Off by default (`risingRetention`, for all decks). A card then waits until its chance of recall falls to
+`desired retention + 0.03 × log10(s7 / 50)` instead of the same number for every card, with `s7` after the
+answer. It isn't pushed below 60% or above 97%. With 85%, that is about 80% for a card with `s7` = 1, 85% at 50
+and 88% at 500. A deck's own retention is shifted the same way.
+
+The reason: high recall of young cards costs many reviews that soon don't matter, while a few points
+more on mature cards cost few. This assumes that FSRS-7 describes memory correctly and hasn't been measured
+with real use, so the option is experimental.
+
+States don't depend on it. Cards keep their dates until they are answered or moved. *Check my cards* shows the
+average target of the due cards.
+
 ## Learning and review
 Intervals under a day keep a card in learning; from one day on it is a review card,
 in whole days. Both a 23-hour delay and a 1-day interval come due when Anki's next
@@ -300,6 +313,7 @@ python tests/test_history.py .         # review-log rules
 python tests/test_log_snapshot.py .    # noticing edited histories
 node   tests/test_script.js .          # the scheduler script on its own
 python tests/test_balance.py .         # load balancing against Anki's own
+python tests/test_rising.py .          # retention that rises with stability: script, Python and moved cards
 python tests/test_comparison.py .      # FSRS-6 side against Anki's own, and the averages
 python tests/test_knowledge.py .       # the numbers of My progress, counted again the slow way
 python tests/test_insights.py .        # Insights and the main screen, counted again in another way

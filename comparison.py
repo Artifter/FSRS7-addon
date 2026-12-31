@@ -212,9 +212,9 @@ def on_reviews(col, cfg, progress=None, seed=1):
             st6, st7 = step_6(w6, st6, gaps[i], ratings[i]), fsrs7.step(w7, st7, t, ratings[i])
         if ctype == ops.TYPE_REVIEW and queue != ops.QUEUE_SUSPENDED:
             ago = int((cutoff - ids[-1] // 1000) // DAY)
-            wanted.append((anki.retention, deck.retention))
+            wanted.append((anki.retention, ops.retention_for(deck, st7)))
             for due, ivl, most in ((due_6, interval_6(w6, st6[0], anki.retention), anki.max_interval),
-                                   (due_7, fsrs7.interval(w7, st7, deck.retention), deck.max_interval)):
+                                   (due_7, ops.interval_for(deck, st7), deck.max_interval)):
                 day = max(0, min(max(1, round(ivl)), most) - ago)
                 if day <= 30:
                     due[day] += 1
