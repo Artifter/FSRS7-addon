@@ -289,7 +289,7 @@ button in Anki's add-on list; the collection isn't touched (`second_copy.py`).
 tag that commit with the same number (e.g. `1.6.1`) and attach `fsrs7_sync.ankiaddon`.
 
 ## Tests
-Most need `pip install anki` and node;
+`tests/run_all.sh` runs them all; `CLAUDE.md` says how to set it up. Most need `pip install anki` and node;
 the last eleven also need `aqt pyqt6 pyqt6-webengine` and
 `QT_QPA_PLATFORM=offscreen`.
 
