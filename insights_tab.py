@@ -1,6 +1,7 @@
-"""The Insights tab in Settings (cards that eat your time, memory of a card) and the FSRS-7
+"""The Insights tab in Settings (cards that eat your time, memory of a card, what each retention costs) and the FSRS-7
 card info window, which shows the same graph. insights.py does the calculations."""
 import html
+import json
 import time
 from types import SimpleNamespace
 
@@ -11,12 +12,14 @@ from aqt.qt import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import insights
+from . import advisor, insights
 from . import collection_ops as ops
 from .charts import Plot, duration, fit, from_low, line, percent
 
-VIEWS = ["Cards that eat your time", "Memory of a card"]
+VIEWS = ["Cards that eat your time", "Memory of a card", "What each retention costs"]
 COLUMNS = ["Card", "Time", "Answers", "Forgotten"]
+ADVICE = ["Desired retention", "Time a day", "Reviews a day", "Known in a year", "Each extra card"]
+SHARED = "Cards with the shared retention"
 
 
 def spent(seconds):
@@ -65,6 +68,27 @@ def memory_note(m):
     return text
 
 
+def minutes(x):
+    return f"{x:.1f} min" if x < 9.95 else f"{x:,.0f} min" if x < 99.5 else f"{x / 60:,.1f} h"
+
+
+def advice_title(r):
+    row = next(q for q in r.rows if q.retention == r.now)
+    return (f"With {percent(r.now)}, you would spend about {minutes(row.minutes)} a day and know about "
+            f"{row.known:,.0f} of {r.cards:,} cards in a year")
+
+
+def advice_note(r):
+    text = f"You spent {minutes(r.lately)} a day on these cards in the last {advisor.LATELY} days. "
+    text += "“Each extra card” is the time in a year for one more known card than in the row above. "
+    row = next(q for q in r.rows if q.retention == r.now)
+    if row.price is not None:
+        text += f"Learning new cards instead takes about {minutes(row.price)} for each one you know a year later. "
+    text += (f"New cards: {r.coming:,}, at your pace of the last {advisor.PACE} days. " if r.coming else "No new cards are counted. ")
+    return text + ("This is an estimate from your answer times. It assumes that FSRS-7 knows your memory, that you review "
+                   "every day and that you move your cards to the new dates.")
+
+
 def _label(bold=False):
     label = QLabel()
     label.setWordWrap(True)
@@ -83,6 +107,7 @@ class InsightsTab(QWidget):
     def __init__(self, settings, browse):
         super().__init__()
         self.settings, self.result, self.run = settings, None, 0
+        self.cfg, self.advice, self.asked = None, {}, 0  # advice: {deck or None: result, or None while calculating}
         self.view, self.card = QComboBox(), QComboBox()
         self.view.addItems(VIEWS)
         self.card.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -101,6 +126,18 @@ class InsightsTab(QWidget):
                 column, QHeaderView.ResizeMode.ResizeToContents if column else QHeaderView.ResizeMode.Stretch)
         self.stack.addWidget(self.plot)
         self.stack.addWidget(self.table)
+        self.group, self.levels = QComboBox(), QTableWidget(0, len(ADVICE))
+        self.group.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.group.setMinimumContentsLength(12)
+        self.levels.setHorizontalHeaderLabels(ADVICE)
+        self.levels.verticalHeader().setVisible(False)
+        self.levels.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.levels.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.levels.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        for column in range(len(ADVICE)):
+            self.levels.horizontalHeader().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents if column else QHeaderView.ResizeMode.Stretch)
+        self.stack.addWidget(self.levels)
         self.open, self.look = QPushButton(), QPushButton("Show its memory")
         for button in (self.open, self.look):
             button.setAutoDefault(False)
@@ -111,6 +148,7 @@ class InsightsTab(QWidget):
         top, below = QHBoxLayout(), QHBoxLayout()
         top.addWidget(self.view)
         top.addWidget(self.card, 1)
+        top.addWidget(self.group, 1)
         top.addStretch()
         below.addWidget(self.open)
         below.addWidget(self.look)
@@ -123,6 +161,7 @@ class InsightsTab(QWidget):
         lay.addWidget(self.note)
         self.view.currentIndexChanged.connect(lambda _: self.draw())
         self.card.currentIndexChanged.connect(lambda _: self.draw())
+        self.group.currentIndexChanged.connect(lambda _: self.draw())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -150,6 +189,33 @@ class InsightsTab(QWidget):
 
     def stop(self):
         self.run += 1
+        self.asked += 1
+
+    def advise(self, group):
+        """Calculate what each retention costs for one group of cards."""
+        self.asked += 1
+        asked, cfg = self.asked, self.cfg
+        self.advice = {k: r for k, r in self.advice.items() if r is not None}  # what was unfinished stops
+        self.advice[group] = None
+
+        def progress(done, total):
+            if asked != self.asked:  # other settings or cards, or the window was closed
+                raise RuntimeError("outdated")
+
+        def finished(result):
+            if asked == self.asked:
+                self.advice[group] = result
+                self.draw()
+
+        def failed(err):
+            finished(str(err) or type(err).__name__)
+
+        def play(data):
+            if asked == self.asked:  # without the collection, so that Anki can go on meanwhile
+                QueryOp(parent=aqt.mw, op=lambda _: advisor.play(data, progress) or "few", success=finished).failure(
+                    failed).without_collection().run_in_background()
+
+        QueryOp(parent=aqt.mw, op=lambda col: advisor.read(col, cfg, group), success=play).failure(failed).run_in_background()
 
     def fill(self, costly, recent):
         self.table.setRowCount(len(costly.cards))
@@ -195,11 +261,14 @@ class InsightsTab(QWidget):
     def draw(self):
         which = self.view.currentIndex()
         self.card.setVisible(which == 1)
+        self.group.setVisible(False)
         self.title.setText("")
         self.note.setText("")
-        self.title.setVisible(which == 0)
+        self.title.setVisible(which != 1)
         self.selected()
-        if self.result is None:
+        if which == 2:
+            self.draw_advice()
+        elif self.result is None:
             self.message("Reading your reviews…")
         elif isinstance(self.result, str):
             self.message(f"This couldn't be calculated: {self.result}")
@@ -219,9 +288,8 @@ class InsightsTab(QWidget):
         self.open.show()
         self.look.show()
 
-    def draw_memory(self):
-        if self.card.count() == 0:
-            return self.message("You haven't answered any cards yet.")
+    def valid_settings(self):
+        """The settings in the window; None, with a message, if they have a mistake."""
         try:
             cfg = self.settings()
             problem = ops.validate(cfg)
@@ -229,6 +297,57 @@ class InsightsTab(QWidget):
             problem = str(e)
         if problem:
             return self.message(f"Please correct the settings first: {problem}")
+        return cfg
+
+    def draw_advice(self):
+        cfg = self.valid_settings()
+        if cfg is None:
+            return
+        if json.dumps(cfg, sort_keys=True) != json.dumps(self.cfg, sort_keys=True):
+            self.cfg, self.advice = cfg, {}
+            chosen, groups = self.group.currentData(), advisor.groups(cfg)
+            self.group.blockSignals(True)
+            self.group.clear()
+            for deck in groups:
+                self.group.addItem(deck or SHARED, deck)
+            self.group.setCurrentIndex(groups.index(chosen) if chosen in groups else 0)
+            self.group.blockSignals(False)
+        self.group.setVisible(self.group.count() > 1)
+        group = self.group.currentData()
+        if group not in self.advice:
+            self.advise(group)
+        r = self.advice[group]
+        if r is None:
+            return self.message("Playing through a year with your cards… This can take half a minute.")
+        if r == "few":
+            return self.message("There aren't enough reviews of these cards in the last year to know what they cost: "
+                                f"{advisor.PASSED} remembered and {advisor.FORGOTTEN} forgotten ones are needed.")
+        if isinstance(r, str):
+            return self.message(f"This couldn't be calculated: {r}")
+        self.levels.setRowCount(len(r.rows))
+        for i, row in enumerate(r.rows):
+            now = row.retention == r.now
+            for column, text in enumerate((percent(row.retention) + (" (now)" if now else ""), minutes(row.minutes), f"{row.reviews:,.0f}",
+                                           f"{row.known:,.0f} ({percent(row.known / r.cards)})", "–" if row.extra is None else minutes(row.extra))):
+                item = QTableWidgetItem(text)
+                font = QFont(self.font())
+                font.setBold(now)
+                item.setFont(font)
+                if column:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.levels.setItem(i, column, item)
+        self.title.setText(advice_title(r))
+        self.note.setText(advice_note(r))
+        self.stack.setCurrentIndex(2)
+        self.open.hide()
+        self.look.hide()
+
+    def draw_memory(self):
+        if self.card.count() == 0:
+            return self.message("You haven't answered any cards yet.")
+        cfg = self.valid_settings()
+        if cfg is None:
+            return
         m = insights.memory(aqt.mw.col, self.card.currentData(), cfg)
         if m is None:
             return self.message("There are no answers to show for this card.")

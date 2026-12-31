@@ -288,6 +288,15 @@ All of this only reads. `insights.py` calculates for the **Insights** tab in Set
   the next answer; after the last one until the card is due or now. The two parts are the
   curves of `s7` and `f7` alone; the chance is their weighted mean. Every interval is
   equally wide.
+- **What each retention costs** (`advisor.py`): plays the next 365 days through with FSRS-7 as the
+  memory, once for each retention from 70% to 95% and the one that is set, always with the same random numbers.
+  Decks with their own retention are calculated separately. Up to 1,000 active cards start from
+  their state now, 500 new ones from states after real first days, and the result is scaled up. New cards come at the pace of
+  the last 90 days, until there are none left. A review costs what this user's reviews took on average in the last
+  year: all the time for a card on one day together, separately for days that began with Again and
+  for others. A forgotten card is answered Good ten minutes later. Reviews are on time and at least a day apart;
+  load balancing isn't included. It needs 100 days with a remembered and 20 with a forgotten card.
+  It gives no recommendation: what one more known card is worth is for the user to decide.
 - Opening cards in the browser closes Settings first, because Anki's other windows can't be
   used while it is open.
 
@@ -317,6 +326,7 @@ python tests/test_rising.py .          # retention that rises with stability: sc
 python tests/test_comparison.py .      # FSRS-6 side against Anki's own, and the averages
 python tests/test_knowledge.py .       # the numbers of My progress, counted again the slow way
 python tests/test_insights.py .        # Insights and the main screen, counted again in another way
+python tests/test_advisor.py .         # what each retention costs, played through again day by day
 python tests/test_e2e.py .             # real Anki backend, install to removal
 python tests/test_sync_conflict.py .   # two devices and Anki's sync server
 python tests/replay_check.py . DATA    # replay review logs, check every decision

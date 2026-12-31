@@ -44,7 +44,7 @@ t() { local name=$1; shift; r "$name" "$P" "tests/test_$name.py" "$@"; }
 ) &
 (
   t e2e "$B"; t history .; t log_snapshot .; t balance "$B"; t rising "$B"; t math .; r script node tests/test_script.js .
-  t comparison "$B"; t knowledge "$B"; t insights "$B"; t random_use . 60
+  t comparison "$B"; t knowledge "$B"; t insights "$B"; t advisor "$B"; t random_use . 60
 ) &
 ( export LOGNAME=fsrs7a USER=fsrs7a; t real_anki "$B"; t optimizer "$B"; t real_sync . ) &
 ( export LOGNAME=fsrs7b USER=fsrs7b; t real_dialogs "$B"; t random_sync . 7 "$SEED"; t random_windows . 30 "$SEED" ) &

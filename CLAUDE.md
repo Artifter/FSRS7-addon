@@ -41,7 +41,7 @@ Keep these outside the repository. The sources this add-on follows, worth having
 PYTHON=~/ankienv/bin/python tests/run_all.sh ~/fsrs-helper
 ```
 
-`build.sh` makes `fsrs7_sync.ankiaddon`. `run_all.sh` builds it, runs all 24 tests on it in about 3 minutes and
+`build.sh` makes `fsrs7_sync.ankiaddon`. `run_all.sh` builds it, runs all 25 tests on it in about 3 minutes and
 shows the output of what failed. Run it before every merge to `main`, and with another seed (second argument) after
 larger changes. While working, run single tests; `docs/TECHNICAL.md` lists what each one is for:
 
@@ -83,7 +83,7 @@ QT_QPA_PLATFORM=offscreen ~/ankienv/bin/python tests/test_ui.py .
 | `optimizer.py`, `training.py` | the optimizer; choosing the cards and judging the result |
 | `settings_dialog.py` | the settings window; its tabs are here, in `charts.py` and `insights_tab.py` |
 | `charts.py`, `comparison.py` | graphs (`Plot`) and the FSRS-6 comparison; its calculations |
-| `insights_tab.py`, `insights.py` | Insights and card info; their calculations |
+| `insights_tab.py`, `insights.py`, `advisor.py` | Insights and card info; their calculations; what each retention costs |
 | `progress_window.py`, `knowledge.py` | My progress; its calculations |
 | `main_screen.py`, `move_dialog.py`, `pick.py` | graph under the deck list; window for moving cards; choosing a deck |
 | `helper_compat.py`, `second_copy.py` | FSRS Helper; two copies of the add-on |

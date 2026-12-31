@@ -36,6 +36,8 @@ You can switch this off in **Settings**.
 
 **Settings › Insights** lists the cards you keep forgetting, with the ones that took the most time first, and shows how much of your last 30 days went into them. It's often quicker to rewrite, split or suspend such a card than to keep repeating it. You can open them in the browser from there.
 
+**What each retention costs**, in the same place, plays through the next year with your own cards and answer times. For several retentions it shows the time a day, how many cards you would know in a year and what each extra card costs. It's an estimate, not a promise.
+
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/costly-cards.png">
 
 Choose **Show its memory** to see how your memory of a card faded and recovered over its last reviews. The blue line is the chance that you remember it. FSRS-7 calculates that from two parts: a short-term one that usually fades fast and a long-term one that lasts.

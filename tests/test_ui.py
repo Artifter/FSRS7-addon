@@ -194,6 +194,9 @@ class SyncQuery:
     def with_progress(self, *a):
         return self
 
+    def without_collection(self):
+        return self
+
     def run_in_background(self, **k):
         try:
             out = self.op(col)
@@ -792,6 +795,9 @@ def hover(plot):
         assert not plot.grab().isNull()
 
 
+advised = []
+
+
 def insights_of(who, cfg):
     """The Insights tab and FSRS-7 card info for this user."""
     state = col.mod, col.db.all("select * from cards")
@@ -824,10 +830,27 @@ def insights_of(who, cfg):
         addon.show_card_info(col.get_card(tab.card.currentData()))
         del insights_tab.CardInfo.exec
         assert len(said) == 1 and not said[0][2] and ("Stability (90%)" in said[0][0] or "no FSRS-7 state" in said[0][0]), (who, said)
-    for size in ((300, 200), (700, 540), (1400, 900)):
-        d.resize(*size)
-        app.processEvents()
-        assert not d.grab().isNull() and tab.note.height() >= tab.note.heightForWidth(tab.note.width()), (who, size)
+    for view in (1, 2):
+        tab.view.setCurrentIndex(view)
+        for size in ((300, 200), (700, 540), (1400, 900)):
+            d.resize(*size)
+            app.processEvents()
+            assert not d.grab().isNull() and tab.note.height() >= tab.note.heightForWidth(tab.note.width()), (who, size)
+    assert tab.group.count() == 1 + sum("retention" in r for r in cfg["decks"]), who
+    for i in range(tab.group.count()):
+        tab.group.setCurrentIndex(i)
+        r = tab.advice[tab.group.currentData()]
+        if r == "few":
+            assert "enough reviews" in tab.plot.message and tab.stack.currentIndex() == 0 and not tab.title.text(), who
+        else:
+            assert tab.stack.currentIndex() == 2 and tab.levels.rowCount() == len(r.rows) and "you would spend" in tab.title.text(), (who, r)
+            marked = [tab.levels.item(k, 0).text() for k in range(len(r.rows)) if "(now)" in tab.levels.item(k, 0).text()]
+            assert marked == [f"{insights_tab.percent(r.now)} (now)"] and not tab.open.isVisible(), (who, marked)
+            advised.append(who)
+    if tab.group.count() == 1:  # another retention in the window counts at once
+        d.retention.setValue(77)
+        tab.refresh()
+        assert tab.cfg["retention"] == 0.77 and (tab.advice[None] == "few" or tab.advice[None].now == 0.77), who
     d.reject()
     d.deleteLater()
     assert state == (col.mod, col.db.all("select * from cards")), "it only reads"
@@ -951,6 +974,46 @@ d.insights.result = None
 d.reject()
 opened[-1].ok(("late", "late"))
 assert d.insights.result is None
+
+# ---- what each retention costs: results, late ones, other settings meanwhile, an error
+A = insights_tab.advisor
+sample = types.SimpleNamespace(now=0.8, cards=1000, coming=200, lately=12.3, rows=[
+    types.SimpleNamespace(retention=x, minutes=m, reviews=m * 6, known=k, extra=e, price=2.5)
+    for x, m, k, e in ((0.7, 5, 800, None), (0.8, 9.97, 880, 22.7), (0.95, 120, 960, 502.2))])
+real_read, real_play = A.read, A.play
+A.read, A.play = lambda col, cfg, group: (cfg, group), lambda data, progress: (progress(0, 1), played.append(data), sample)[2]
+opened, played = [], []
+two = dict(ops.DEFAULT_CONFIG, retention=0.8, decks=[{"deck": "<b>X</b>", "retention": 0.9}])
+d = addon.SettingsDialog(None, two, [])
+tab = d.insights
+d.show()
+d.findChild(settings_module.QTabWidget).setCurrentWidget(tab)
+tab.view.setCurrentIndex(2)
+assert "Playing through" in tab.plot.message and tab.group.isVisible() and tab.group.count() == 2
+first = opened[-1]
+tab.group.setCurrentIndex(1)
+second = opened[-1]
+assert second is not first
+waiting_now = len(opened)
+first.run = SyncQuery.run_in_background
+first.run(first)
+assert len(opened) == waiting_now and None not in tab.advice, "nobody looks at the first one any more"
+SyncQuery.run_in_background(second)
+assert len(opened) == waiting_now + 1 and not played
+SyncQuery.run_in_background(opened[-1])
+assert played[0][1] == "<b>X</b>" and tab.stack.currentIndex() == 2 and tab.levels.rowCount() == 3
+shown = [[tab.levels.item(i, j).text() for j in range(5)] for i in range(3)]
+assert shown[1] == ["80% (now)", "10 min", "60", "880 (88%)", "23 min"] and shown[0][4] == "–" and shown[2][1] == "2.0 h", shown
+assert "know about 880 of 1,000 cards in a year" in tab.title.text() and "2.5 min for each one" in tab.note.text() and "New cards: 200" in tab.note.text()
+tab.group.setCurrentIndex(0)
+assert "Playing through" in tab.plot.message and not tab.title.text()
+opened[-1].err(ValueError("no <disk>"))
+assert tab.plot.message == "This couldn't be calculated: no <disk>"
+d.params.setPlainText("1, 2")
+tab.refresh()
+assert "correct the settings" in tab.plot.message and not tab.group.isVisible()
+d.reject()
+A.read, A.play = real_read, real_play
 insights_tab.QueryOp = SyncQuery
 
 # ---- the graph on Anki's main screen
@@ -1750,4 +1813,5 @@ addon._answers.update(status="Last answer: FSRS-7 ✓ (11:08)", failed=3)
 addon.reset_answers()
 assert addon._answers["status"] == "No card answered yet" and not addon._answers["failed"]
 assert not hidden, "errors behind clicks:\n" + "\n".join(hidden)
+assert advised, "somebody has enough reviews to see what each retention costs"
 print("UI OK")

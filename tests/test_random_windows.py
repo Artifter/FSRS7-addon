@@ -59,6 +59,9 @@ class Background:
         self.bad = fn
         return self
 
+    def without_collection(self):
+        return self
+
     def run_in_background(self):
         later.append(self.work)
 
