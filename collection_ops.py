@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 from anki.errors import InvalidInput, SearchError
 
-from . import fsrs7, history, log_snapshot, optimizer, settings_record
+from . import balance, fsrs7, history, log_snapshot, optimizer, settings_record
 
 ADDON_DIR = os.path.dirname(__file__)
 CONFIG_KEY = "fsrs7SyncConfig"
@@ -35,7 +35,7 @@ CD_KEYS = ("s7", "f7", "d7", "t7")
 SCHEMA_VERSION = 8
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
-SCRIPT_VERSION = 7
+SCRIPT_VERSION = 8
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_SUSPENDED = -1
@@ -513,10 +513,6 @@ def fuzz_range(ivl):
     return max(2, round(ivl - delta)), round(ivl + delta)
 
 
-def fuzz_days(ivl, seed):
-    return random.Random(seed).randint(*fuzz_range(ivl))
-
-
 # ---------------------------------------------------------------- rebuild
 
 def _store_state(card, st, last_ms):
@@ -579,20 +575,32 @@ def dates_set_by_hand(col):
                            "group by cid having max(id) = max(case when type = 4 then id end)"))
 
 
-def fsrs7_date(cfg, deck, cid, st, last_ms, today, cutoff_ms):
-    """(due day, interval) FSRS-7 gives a review card, counted from its last answer."""
-    ivl = fsrs7.interval(deck.params, st, deck.retention)
-    ivl = min(fuzz_days(ivl, cid) if cfg["fuzz"] else max(1, round(ivl)), deck.max_interval)
-    due = today - max(0, (cutoff_ms - last_ms) // MS_PER_DAY) + ivl
-    return due or 1, ivl  # 0, the collection's first day, would mean "no date" in a filtered deck
+def new_dates(cards, today, balancer):
+    """{card: (due day, interval)} for `cards` [(card, home deck, FSRS-7's interval, days since its
+    last answer, whether to spread dates out, maximum interval)]. The day is counted from the last
+    answer. `balancer`: a balance.Balancer, or None to choose days without looking at the others."""
+    ranges = []
+    for cid, did, ivl, since, spread, longest in cards:
+        lo, hi = fuzz_range(ivl) if spread else [max(1, round(ivl))] * 2
+        ranges.append((cid, did, min(lo, longest), min(hi, longest), since))
+    if balancer:
+        ivls = balancer.place(ranges)
+    else:
+        ivls = {cid: random.Random(cid).randint(lo, hi) for cid, _, lo, hi, _ in ranges}
+    # day 0, the collection's first day, would mean "no date" in a filtered deck
+    return {cid: (today - since + ivls[cid] or 1, ivls[cid]) for cid, _, _, _, since in ranges}
+
+
+def days_since(last_ms, cutoff_ms):
+    return max(0, (cutoff_ms - last_ms) // MS_PER_DAY)
 
 
 HORIZONS = (0, 7, 30)  # days from today
 
 
 def planned_moves(col, cfg, progress=None):
-    """What rebuild_states(reschedule=True) would do (reads only): for every card it
-    looks at (deck, date set by hand, days until due now, interval now, both after)."""
+    """What rebuild_states(reschedule=True) needs to know (reads only): `cards` [(deck, date set
+    by hand, due day now, interval now, what new_dates wants)], `today`, `balancer`."""
     hists, by_hand = read_histories(col), dates_set_by_hand(col)
     today, cutoff_ms = col.sched.today, col.sched.day_cutoff * 1000
     decks = {d.id: (d.name, settings_for(cfg, d.name)) for d in col.decks.all_names_and_ids()}
@@ -607,15 +615,16 @@ def planned_moves(col, cfg, progress=None):
         if cid in hists and deck.covered:
             h = hists[cid]
             st = history.replay(fsrs7, deck.params, h) if h["complete"] else state_of(col, col.get_card(cid), h, deck.params)
-            due, ivl = fsrs7_date(cfg, deck, cid, st, h["revs"][-1][0], today, cutoff_ms)
-            moves.append((name, cid in by_hand, old - today, old_ivl, due - today, ivl))
-    return moves
+            moves.append((name, cid in by_hand, old, old_ivl, (
+                cid, did, fsrs7.interval(deck.params, st, deck.retention), days_since(h["revs"][-1][0], cutoff_ms),
+                cfg["fuzz"], deck.max_interval)))
+    return SimpleNamespace(cards=moves, today=today, balancer=balance.Balancer(col) if balance.is_on(col, cfg) else None)
 
 
 def decks_of_moves(moves):
     """The decks with such cards, and their parents."""
     found = set()
-    for name in {m[0] for m in moves}:
+    for name in {m[0] for m in moves.cards}:
         parts = name.split("::")
         found.update("::".join(parts[:i]) for i in range(1, len(parts) + 1))
     return sorted(found - {""}, key=lambda name: name.lower().split("::"))
@@ -625,18 +634,17 @@ def effect_of_moves(moves, within=None, keep_manual=False):
     """Counts for a deck: cards, earlier, later, changed, and now/after: how many are
     due by each of HORIZONS."""
     out = SimpleNamespace(cards=0, earlier=0, later=0, changed=0, now=[0] * len(HORIZONS), after=[0] * len(HORIZONS))
-    for name, by_hand, old, old_ivl, due, ivl in moves:
-        if not in_deck(name, within):
-            continue
-        if by_hand and keep_manual:
-            due, ivl = old, old_ivl
+    mine = [m for m in moves.cards if in_deck(m[0], within)]
+    dates = new_dates([m[4] for m in mine if not (m[1] and keep_manual)], moves.today, moves.balancer)
+    for _, _, old, old_ivl, wanted in mine:
+        due, ivl = dates.get(wanted[0], (old, old_ivl))
         out.cards += 1
         out.earlier += due < old
         out.later += due > old
         out.changed += (due, ivl) != (old, old_ivl)
         for i, days in enumerate(HORIZONS):
-            out.now[i] += old <= days
-            out.after[i] += due <= days
+            out.now[i] += old - moves.today <= days
+            out.after[i] += due - moves.today <= days
     return out
 
 
@@ -655,7 +663,7 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None,
     today, cutoff_ms = col.sched.today, col.sched.day_cutoff * 1000
     by_hand = dates_set_by_hand(col) if reschedule and keep_manual else set()
     out = SimpleNamespace(count=0, skipped=0, moved=0, kept=0, due_before=0, due_after=0)
-    changed = {}
+    changed, moving = {}, {}
     for n, (cid, h) in enumerate(hists.items()):
         if progress and n % 200 == 0:
             progress(n, len(hists))
@@ -682,13 +690,23 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None,
         if cid in by_hand:
             out.kept += 1
         else:
-            due, ivl = fsrs7_date(cfg, deck, cid, st, last, today, cutoff_ms)
+            moving[cid] = card, (cid, card.odid or card.did, fsrs7.interval(deck.params, st, deck.retention),
+                                 days_since(last, cutoff_ms), cfg["fuzz"], deck.max_interval)
+            continue
+        out.due_after += old <= today
+
+    if moving:
+        balancer = balance.Balancer(col) if balance.is_on(col, cfg) else None
+        for cid, (due, ivl) in new_dates([wanted for _, wanted in moving.values()], today, balancer).items():
+            card = moving[cid][0]
+            field = "odue" if card.odid else "due"
+            old = getattr(card, field)
             if (old, card.ivl) != (due, ivl):
                 setattr(card, field, due)
                 card.ivl = ivl
                 changed[cid] = card
                 out.moved += old != due
-        out.due_after += getattr(card, field) <= today
+            out.due_after += due <= today
 
     # cards whose history no longer counts (e.g. reset to new) lose stale states
     for card in cards_with_states(col):

@@ -264,7 +264,7 @@ class SettingsDialog(QDialog):
         self.enabled = _check("Schedule with FSRS-7", cfg["enabled"])
         self.retention = _percent(cfg["retention"])
         self.max_interval = _number(cfg["maxInterval"], 1, 36500, " days")
-        self.fuzz = _check("Spread out due dates a little", cfg["fuzz"])
+        self.fuzz = _check("Spread out due dates a little and even out busy days", cfg["fuzz"])
         self.steps = _check("Let FSRS-7 choose learning and relearning delays", cfg["fsrsLearningSteps"])
         self.min_secs = _number(cfg["minLearningSecs"], 1, 86399, " s")
         self.label = _check("Show “FSRS-7 ✓” in the corner of cards it schedules", cfg["showLabel"])

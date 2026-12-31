@@ -8,6 +8,7 @@ OUT = os.environ["FSRS7_DRIVER_OUT"]
 R = {"log": [], "fail": []}
 addon = sys.modules["fsrs7_sync"]
 ops = addon.ops
+balance = addon.balance
 fsrs7 = sys.modules["fsrs7_sync.fsrs7"]
 
 
@@ -65,6 +66,8 @@ def setup():
     ids["review"] = c.id
     cfg = dict(ops.DEFAULT_CONFIG, enabled=True, showDetails=True)
     ops.save_settings(col, cfg)
+    # what the script was told about the days, read by code after it
+    col.set_config(ops.SCRIPT_KEY, col.get_config(ops.SCRIPT_KEY) + "\nwindow.probe = [String(ctx.seed), window.fsrs7Load];")
     check(ops.installed_in_collection(col), "scheduler installed in the collection's custom scheduling")
     check(ops.card_state(col.get_card(ids["review"])) is None, "review card has no FSRS-7 state yet")
     addon.run_upkeep(thorough=True)  # what happens at startup / after sync
@@ -107,6 +110,9 @@ def answer_next():
     want = label_for(before) + ",true,fixed"
     label = "(e => e ? [e.textContent, e.parentNode === document.body, getComputedStyle(e).position].join() : '')(document.getElementById('fsrs7-sync-label'))"
     r.web.evalWithCallback(label, lambda x: check(x == want, f"the label on the question: {x!r}"))
+    load = balance.for_script(mw.col, before, r.get_scheduling_context().seed)
+    r.web.evalWithCallback("window.probe", lambda x: check(
+        x and x[0] == x[1]["seed"] and x[1] == load, f"the script knows how many cards are due: {str(x)[:90]}"))
     if os.environ.get("SHOTS"):
         mw.grab().save(os.path.join(os.environ["SHOTS"], f"question{len(answers)}.png"))
     r._showAnswer()

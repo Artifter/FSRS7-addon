@@ -101,11 +101,32 @@ Anki's memory state instead (with own steps of several days, where Hard waits lo
 the step, a little later). A missed answer less than two days after the stored one
 goes unnoticed until a computer with the add-on syncs.
 
+## Load balancing
+The same rules as Anki's load balancer (`load_balancer.rs`), for FSRS-7's intervals: among
+the days near the interval, a day gets the weight (1 / cards due)^2.15 × (1 / interval)^3,
+and 1 if it is empty. Cards are counted for each preset. *Easy Days* count, and with *Bury
+review siblings* on, cards of one note keep apart. Intervals over 90 days aren't balanced.
+
+Anki's balancer can't be called from outside, and a scheduling script can't see how many
+cards are due. So just before Anki runs the script, the add-on counts them and puts the numbers into
+the reviewer's page (`window.fsrs7Load`, made by `balance.py`). They carry the card's seed, and the script
+ignores numbers for another card. Nothing of this is saved or synced. Where the add-on
+doesn't run (phones), the script picks a day at random, as it did before.
+
+It follows Anki's own switch for its load balancer (on by default) and the add-on's
+**Spread out due dates**. Two differences: only cards that come back on a day are
+counted, while Anki also counts new cards whose position looks like a day, and cards
+in filtered decks count for their home deck.
+
+When all cards are moved at once, each gets its day in turn, with the cards that stay
+and those already placed counted (up to a year ahead, and today's work includes overdue and answered cards, as
+in Anki's `rescheduler.rs`). Moving the same cards again changes nothing.
+
 ## Moving cards to FSRS-7 dates (reschedule)
 Every review card gets the interval FSRS-7 would have chosen at its last answer, and
 is due that many days after it, as with FSRS Helper or Anki's *Reschedule cards on
 change*. If that day has passed, the card is overdue by exactly that much. Intervals
-are spread out a little unless you switched that off. New, learning and suspended
+are spread out a little unless you switched that off (see *Load balancing*). New, learning and suspended
 cards keep their dates. Only the interval and due date change; nothing is added to
 the review log, and it is one undo step. Dates set with *Set due date* are kept if you
 tick that option. A chosen deck includes its subdecks, and other decks aren't touched.
@@ -278,6 +299,7 @@ python tests/test_optimizer.py .       # from the review log to new parameters, 
 python tests/test_history.py .         # review-log rules
 python tests/test_log_snapshot.py .    # noticing edited histories
 node   tests/test_script.js .          # the scheduler script on its own
+python tests/test_balance.py .         # load balancing against Anki's own
 python tests/test_comparison.py .      # FSRS-6 side against Anki's own, and the averages
 python tests/test_knowledge.py .       # the numbers of My progress, counted again the slow way
 python tests/test_insights.py .        # Insights and the main screen, counted again in another way

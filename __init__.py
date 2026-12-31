@@ -9,6 +9,7 @@ Copyright (C) 2026 Artifter. License: GNU AGPL, version 3 or later (see LICENSE)
 """
 import hashlib
 import html
+import json
 import os
 import time
 
@@ -21,7 +22,7 @@ from aqt.qt import (
 )
 
 from . import collection_ops as ops
-from . import helper_compat, insights, log_snapshot, main_screen, names, optimizer, second_copy, settings_record, training
+from . import balance, helper_compat, insights, log_snapshot, main_screen, names, optimizer, second_copy, settings_record, training
 from .insights_tab import CardInfo
 from .move_dialog import RescheduleDialog
 from .names import cards
@@ -700,6 +701,20 @@ def reset_answers():
 reset_answers()
 
 
+def on_card_text(text, card, kind):
+    """Anki runs the scheduling script right after this: tell it how many cards are due on the
+    days it can choose from. Nothing is saved, and without it the script chooses at random."""
+    if kind == "reviewQuestion":
+        load = None
+        try:
+            if is_on() and balance.is_on(mw.col, get_config()):
+                load = balance.for_script(mw.col, card, mw.reviewer.get_scheduling_context().seed)
+        except Exception as e:  # the card has to be shown in any case
+            print("FSRS-7 Sync: no load balancing for this card:", e)
+        mw.reviewer.web.eval(f"window.fsrs7Load = {json.dumps(load)};")
+    return text
+
+
 def on_question(card):
     if card.id != _answers["card"]:  # Anki also shows it again after an edit; the script ran only once
         _answers.update(card=card.id, shown=time.time())
@@ -1079,6 +1094,7 @@ gui_hooks.sync_did_finish.append(on_sync_did_finish)
 gui_hooks.state_did_undo.append(on_undo)
 gui_hooks.state_did_change.append(on_state_change)
 gui_hooks.operation_did_execute.append(on_operation)
+gui_hooks.card_will_show.append(on_card_text)
 gui_hooks.reviewer_did_show_question.append(on_question)
 gui_hooks.reviewer_did_answer_card.append(on_answered)
 gui_hooks.addons_dialog_will_delete_addons.append(on_addons_will_delete)

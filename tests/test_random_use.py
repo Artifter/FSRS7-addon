@@ -111,20 +111,21 @@ class World:
         """Time passes: everything else moves into the past."""
         ms = ticks * TICK
         days = (self.passed + ms) // 86_400_000 - self.passed // 86_400_000
+        secs = (self.passed + ms) // 1000 - self.passed // 1000  # (rounded each time, they would fall behind)
         self.passed += ms
         db = self.col.db
         db.execute("update revlog set id = -id")
         db.execute("update revlog set id = -id - ?", ms)
-        db.execute("update cards set due = due - ? where queue = 1", ms // 1000)
+        db.execute("update cards set due = due - ? where queue = 1", secs)
         db.execute("update cards set due = due - ? where queue in (2, 3) or (queue < 0 and type = 2)", days)
         db.execute("update cards set odue = odue - ? where odid != 0 and type = 2", days)
         for cid, data in db.all("select id, data from cards where data like '%t7%' or data like '%lrt%'"):
             data = json.loads(data)
             if "lrt" in data:
-                data["lrt"] -= ms // 1000
+                data["lrt"] -= secs
             cd = json.loads(data.get("cd") or "{}")
             if "t7" in cd:
-                cd["t7"] -= round(ms / 1000)
+                cd["t7"] -= secs
                 data["cd"] = json.dumps(cd, separators=(",", ":"))
             db.execute("update cards set data = ? where id = ?", json.dumps(data, separators=(",", ":")), cid)
         snap = addon._upkeep["snapshot"]
