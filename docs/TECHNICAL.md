@@ -5,7 +5,7 @@
 |---|---|
 | The scheduler | a marked block at the top of the custom scheduling script (Deck Options › Advanced); your own code stays below it, unchanged |
 | Settings and parameters | config key `fsrs7SyncConfig` |
-| Each card's FSRS-7 state | customData keys `s7` (slow stability), `f7` (fast stability), `d7` (difficulty), `t7` (last answer) |
+| Each card's FSRS-7 state | customData keys `s7` (slow stability), `f7` (fast stability), `d7` (difficulty), `t7` (last answer), `i7` (the interval FSRS-7 gave the card, 0 for a learning delay) |
 
 All of it syncs. The add-on never edits the review log, notes, deck options or
 Anki's memory state. Answers go through Anki's normal path; FSRS-7 only picks the
@@ -44,6 +44,16 @@ Saved in the collection, so they sync. **Schedule with FSRS-7** off does the sam
   short-term memory (S) alone would fall to 90% recall. The stability of the whole card
   lies between the two. The stored `s7` and `f7` can't be compared directly, as they mark
   different points of their curves (about 95% and 24% with the default parameters).
+  The ✓ is green if FSRS-7 also chose the date the card has now, by an answer, by **Move my
+  cards**, or through FSRS Helper's Reschedule and Disperse siblings. The state can't show that, because every card
+  gets one from the review log. So `i7` holds the interval FSRS-7 chose, and the ✓ is green as
+  long as the card still has it: whatever else gives a card another date changes its interval
+  too. (Only *Set due date* with FSRS off in Deck Options doesn't; **Check my cards** sees that in the log.)
+  If customData is full, `i7` is left out and the ✓ stays grey.
+  For cards from before `i7` existed, the add-on fills it in once where it can tell: `t7` is a
+  little before the answer if the script scheduled it, and a moved card has an interval within
+  FSRS-7's range that isn't in the log. Cards whose state was recalculated since can't be told
+  apart and stay grey until their next answer.
 - **Decks:** a rule covers its subdecks, and the closest rule wins. Values left at
   "Same as all" follow the General tab. Rules remember the deck's id and follow
   renames; a deck renamed on a phone is updated when a computer with the add-on

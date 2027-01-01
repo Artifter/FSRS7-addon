@@ -110,6 +110,9 @@ def answer_next():
     want = label_for(before) + ",true,fixed"
     label = "(e => e ? [e.textContent, e.parentNode === document.body, getComputedStyle(e).position].join() : '')(document.getElementById('fsrs7-sync-label'))"
     r.web.evalWithCallback(label, lambda x: check(x == want, f"the label on the question: {x!r}"))
+    green = "[...document.querySelectorAll('#fsrs7-sync-label span')].filter(e => getComputedStyle(e).color === 'rgb(46, 157, 79)').map(e => e.textContent).join()"
+    ours = ops.dated_by_fsrs7(before)
+    r.web.evalWithCallback(green, lambda x: check(x == ("✓" if ours else ""), f"FSRS-7 chose its date: {ours}, green: {x!r}"))
     load = balance.for_script(mw.col, before, r.get_scheduling_context().seed)
     r.web.evalWithCallback("window.probe", lambda x: check(
         x and x[0] == x[1]["seed"] and x[1] == load, f"the script knows how many cards are due: {str(x)[:90]}"))

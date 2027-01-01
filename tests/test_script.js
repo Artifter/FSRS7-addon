@@ -263,7 +263,8 @@ const rust = JSON.parse(fs.readFileSync(require('path').join(__dirname, 'fsrs_rs
   const plain = go({fuzz:false}), all = [], said = [], real = console.error;
   const texts = () => all.map(e => e.textContent).join('|');
   const body = {appendChild: e => { e.parentNode = body; all.push(e); }, removeChild: e => all.splice(all.indexOf(e), 1)};
-  const page = {body, getElementById: id => all.find(e => e.id === id) || null, createElement: () => ({style: {}, setAttribute() {}})};
+  const page = {body, getElementById: id => all.find(e => e.id === id) || null, createElement: () => ({style: {}, setAttribute() {}, kids: [], own: '', appendChild(e) { this.kids.push(e); },
+    set textContent(x) { this.own = x; this.kids = []; }, get textContent() { return this.own + this.kids.map(e => e.textContent).join(''); }})};
   const same = (r, what) => { if (JSON.stringify([r.states, r.customData]) !== JSON.stringify([plain.states, plain.customData])) throw new Error('label changed scheduling: ' + what); };
   const label = (want, what) => { if (texts() !== want) throw new Error(`label ${what}: "${texts()}" instead of "${want}"`); };
   const clock = Date.now, at = clock(); Date.now = () => at; // the same second for all
@@ -279,6 +280,30 @@ const rust = JSON.parse(fs.readFileSync(require('path').join(__dirname, 'fsrs_rs
   if (bad.states.good.normal.review.scheduledDays !== 12) throw new Error('not Anki\'s interval');
   if (said.length !== 1) throw new Error(said.join());
   go({}); label('FSRS-7 \u2713', 'right again');
+  // the check mark is green if FSRS-7 chose the date the card has now
+  const green = () => all[0].kids.filter(e => e.style.cssText.includes('color')).map(e => e.textContent).join();
+  const shown = (want, what, cur, cd, extra) => { run(cur, copy(nexts), cd, extra); if (green() !== (want ? '\u2713' : '')) throw new Error('green check mark: ' + what); };
+  shown(false, 'FSRS-7 only knows the card', rv(10), state);
+  shown(true, 'its interval', rv(10), {...state, i7: 10});
+  shown(true, 'answered late', rv(10, 15), {...state, t7: state.t7 - 5*86400, i7: 10});
+  shown(false, 'rescheduled by something else', rv(12), {...state, i7: 10});
+  shown(false, 'an answer FSRS-7 has not seen', rv(10, 3), {...state, i7: 10});
+  shown(false, 'a learning delay before, a review card now', rv(10), {...state, i7: 0});
+  shown(true, 'learning', lrn, {...state, t7: Math.floor(at / 1000), i7: 0});
+  shown(true, 'relearning', relrn, {...state, t7: Math.floor(at / 1000), i7: 0});
+  shown(false, 'learning by steps', lrn, {...state, t7: Math.floor(at / 1000)});
+  shown(false, 'reset', {new: {position: 1}}, {...state, i7: 0});
+  shown(true, 'with details', rv(10), {...state, i7: 10}, {showDetails: true});
+  if (!texts().startsWith('FSRS-7 \u2713\nD: ')) throw new Error('green with details: ' + texts());
+  for (const steps of [true, false]) { // what every answer leaves behind
+    const r = go({fsrsLearningSteps: steps}, {...state, i7: 10});
+    for (const k of ['again', 'hard', 'good', 'easy']) {
+      const n = r.states[k].normal, want = n.review ? n.review.scheduledDays : steps ? 0 : undefined;
+      if (r.customData[k].i7 !== want) throw new Error(`i7 after ${k}: ${r.customData[k].i7} instead of ${want}`);
+    }
+  }
+  const full = go({}, {...state, i7: 10, n: 'x'.repeat(35)}).customData.good;
+  if (full.i7 !== undefined || !full.s7) throw new Error('no room: the state stays, the mark goes ' + JSON.stringify(full));
   // difficulty and the two stabilities under it: only when asked for, the card's values before the answer
   const F = new Function(core + '; return FSRS7;')(), d = {fuzz:false, showDetails:true};
   same(go(d), 'details');

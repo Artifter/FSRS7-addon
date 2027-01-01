@@ -23,6 +23,7 @@ class Snapshot:
         self.params = params        # card id -> id of the parameters its state is made with
         self.answered = set()       # cards answered since their state was last compared
         self.arrived = set()        # of those, by sync or import since the last look (not saved)
+        self.marked = False         # ops.dated_before_marks has been done
         self.sync = None            # [usn, scm] of the collection at that time
 
     def save(self, path):
@@ -32,7 +33,7 @@ class Snapshot:
         head = {"format": 2, "upto": self.upto, "total": self.total, "n": len(self.cards), "kinds": kinds,
                 "recent": [[r, c, s] for r, (c, s) in self.recent.items()],
                 "ignore": [[d, ms] for d, ms in self.ignore.items()], "answered": sorted(self.answered),
-                "sync": self.sync}
+                "sync": self.sync, "marked": self.marked}
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".tmp", "wb") as f:
             f.write(json.dumps(head).encode() + b"\n")
@@ -59,6 +60,7 @@ class Snapshot:
                       {r: (c, s) for r, c, s in head["recent"]}, dict(head["ignore"]),
                       {c: kinds[i] for c, i in zip(rest[:m], rest[m:])})
             out.answered, out.sync = set(head["answered"]), head["sync"]
+            out.marked = head.get("marked", False)  # (not in files of older versions)
             return out
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             return None
@@ -120,7 +122,7 @@ def compare(db, old):
     upto = new_rows[-1][0] if new_rows else old.upto
     total = now_total + sum(s for _, _, s in new_rows)
     new = Snapshot(upto, total, cards, _recent(db, upto), old.ignore, old.params)
-    new.sync = old.sync
+    new.sync, new.marked = old.sync, old.marked
     added = {c for _, c, _ in new_rows}
     new.arrived = answered if old.cards else answered | added  # (nothing was there before)
     new.answered = old.answered | answered | added

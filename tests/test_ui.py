@@ -245,6 +245,21 @@ addon.run_upkeep()
 assert not tips, "nothing left to do"
 assert not addon._upkeep["running"]
 
+# once: a card that FSRS-7 moved before that was noted in i7
+ops.rebuild_states(col, ops.get_config(col), True)
+card, kept = col.get_card(card.id), col.get_card(card.id).custom_data
+assert ops.dated_by_fsrs7(card) and '"i7"' in kept, kept
+logged = col.db.scalar("select ivl from revlog where cid = ? order by id desc limit 1", card.id)
+assert logged != card.ivl, "the log says something else"
+for marked in (True, False):
+    card = col.get_card(card.id)
+    card.custom_data = json.dumps({k: v for k, v in json.loads(kept).items() if k != "i7"}, separators=(",", ":"))
+    col.update_card(card)
+    addon._upkeep["snapshot"].marked = marked
+    addon.run_upkeep()
+    assert ops.dated_by_fsrs7(col.get_card(card.id)) != marked and not tips, (marked, tips)
+assert addon._upkeep["snapshot"].marked and addon.log_snapshot.Snapshot.load(addon._snapshot_path()).marked
+
 # deck-list visits check at most once a minute
 addon._upkeep["last_quick"] = 0
 addon.on_state_change("deckBrowser", "review")
@@ -324,7 +339,7 @@ assert "up to date" in told[-1] and col.get_config(ops.CONFIG_KEY) == kept, told
 training.optimizer = real_optimizer
 
 # half percents in the check
-half = types.SimpleNamespace(reviews=20, learning=0, early=0, recall=18.0, wanted=17.5, retention=0.875, anki_retention=0.88)
+half = types.SimpleNamespace(reviews=20, learning=0, dated=5, early=0, recall=18.0, wanted=17.5, retention=0.875, anki_retention=0.88)
 text = addon.check_report(types.SimpleNamespace(problems=[], only=False, unknown=0, cards=30, wrong=0, missing=0, enabled=True, decks={"A": half}))
 assert "about 90% of them now (your target: 87.5%)" in text and "Deck Options say 88% desired retention, but FSRS-7 uses the 87.5% from" in text, text
 
@@ -1767,10 +1782,11 @@ for on in (True, False):
     ops.save_settings(col, dict(ops.get_config(col), enabled=on))
     addon.show_card_info(new.cards()[0])
     assert "with its next answer" in said[-1] and "Repair" not in said[-1] and ("once FSRS-7 is on" in said[-1]) != on, said[-1]
-half = types.SimpleNamespace(learning=1, reviews=1, recall=1.6, wanted=1.75, early=1, retention=0.875, anki_retention=0.8)
+half = types.SimpleNamespace(learning=1, reviews=1, dated=1, recall=1.6, wanted=1.75, early=1, retention=0.875, anki_retention=0.8)
 facts = dict(problems=[], cards=1, wrong=0, missing=0, unknown=0, only=False, decks={"A": half})
 report = addon.check_report(types.SimpleNamespace(**facts, enabled=True))
 assert "1 card compared" in report and "1 review, 1 learning" in report and "80% desired retention" in report and "Move my cards" in report, report
+assert "1 of 2 cards (50%) got their date from FSRS-7" in report and "green ✓" in report, report
 report = addon.check_report(types.SimpleNamespace(**facts, enabled=False))
 assert "FSRS-7 is off" in report and not any(x in report for x in ("Deck Options", "brings them back", "Move my cards")), report
 report = addon.check_report(types.SimpleNamespace(**dict(facts, decks={}, only=True, unknown=2, cards=0), enabled=True))

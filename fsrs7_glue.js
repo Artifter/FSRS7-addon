@@ -24,13 +24,14 @@
   }
   try {
     if (card && FSRS7_CONFIG.showDetails) label += "\n" + fsrs7Details(card);
-    fsrs7Label(label);
+    fsrs7Label(label, card && card.ours);
   } catch (e) {} // only decoration: the answer is scheduled all the same
 })();
 
 // A small faint label in the corner of the card, on every device: whether FSRS-7
-// schedules the card being shown. None on cards it leaves to Anki.
-function fsrs7Label(text) {
+// schedules the card being shown. None on cards it leaves to Anki. `ours`: FSRS-7 also
+// chose the date the card has come back on, so the check mark is green.
+function fsrs7Label(text, ours) {
   if (typeof document === "undefined" || !document.body) return;
   var el = document.getElementById("fsrs7-sync-label");
   if (!text || FSRS7_CONFIG.showLabel === false) {
@@ -42,10 +43,21 @@ function fsrs7Label(text) {
     el.id = "fsrs7-sync-label";
     el.setAttribute("aria-hidden", "true"); // not read out with every card
     el.style.cssText = "position:fixed;right:8px;bottom:5px;margin:0;font:11px/1.2 sans-serif;color:inherit;" +
-      "opacity:.45;direction:ltr;text-align:right;white-space:pre;pointer-events:none;-webkit-user-select:none;user-select:none";
+      "direction:ltr;text-align:right;white-space:pre;pointer-events:none;-webkit-user-select:none;user-select:none";
     document.body.appendChild(el); // outside the card's own text, which Anki replaces
   }
-  el.textContent = text;
+  el.textContent = "";
+  function add(part, style) {
+    var span = document.createElement("span");
+    span.textContent = part;
+    span.style.cssText = style;
+    el.appendChild(span);
+  }
+  var faint = "opacity:.45", at = ours ? text.indexOf("\u2713") : -1;
+  if (at < 0) return add(text, faint);
+  add(text.slice(0, at), faint);
+  add("\u2713", "color:#2e9d4f;font-weight:bold"); // readable on light and dark cards
+  add(text.slice(at + 1), faint);
 }
 
 // The card before this answer, in the style of FSRS Helper: difficulty, long-term
@@ -147,6 +159,10 @@ function fsrs7Schedule() {
   var hardStep = hardN && (hardN.learning || (hardN.relearning && hardN.relearning.learning));
   var longer = hardStep ? Math.max(0, hardStep.scheduledSecs - step.scheduledSecs) / 86400 : 0;
   if (stored && seen !== null && (now - +cur.t7) / 86400 > seen + Math.max(2, longer + 1)) stored = false;
+  // i7 is the interval FSRS-7 gave the card (0: a learning delay). If the card still has it,
+  // its date is FSRS-7's. Whatever else changes the date changes the interval too.
+  var ours = stored && curKind !== "new" && cur.i7 !== undefined && cur.i7 !== null &&
+    +cur.i7 === (curN.review ? curN.review.scheduledDays : 0);
   if (curKind === "new") {
     prev = null; // also after "Reset": a stored state from before no longer applies
   } else if (stored) {
@@ -170,6 +186,7 @@ function fsrs7Schedule() {
   // the next answer then starts again from Anki's own data.
   function utf8len(str) { return encodeURIComponent(str).replace(/%[0-9A-F]{2}/gi, "x").length; }
   function storeState(cd, st) {
+    delete cd.i7; // of the answer before
     var digits = [5, 4, 3];
     for (var i = 0; i < digits.length; i++) {
       cd.s7 = +st.s.toPrecision(digits[i]); cd.f7 = +st.f.toPrecision(digits[i]);
@@ -177,6 +194,13 @@ function fsrs7Schedule() {
       if (utf8len(JSON.stringify(cd)) <= 100) return;
     }
     delete cd.s7; delete cd.f7; delete cd.d7; delete cd.t7;
+  }
+
+  // Only if there is room: the state matters more.
+  function markOurs(cd, ivl) {
+    if (cd.s7 === undefined) return;
+    cd.i7 = ivl;
+    if (utf8len(JSON.stringify(cd)) > 100) delete cd.i7;
   }
 
   // The days around an interval that are close enough, as in Anki.
@@ -313,6 +337,7 @@ function fsrs7Schedule() {
       if (!inFiltered) h.obj[h.key] = n;
       else states[nm] = n.review ? { normal: n } : { filtered: { rescheduling: { originalState: n } } };
       k = kind(n);
+      if (k !== "review") markOurs(cd, 0);
     }
     if (k === "review") {
       var worse = nm === "good" ? days.hard : nm === "easy" ? days.good : null;
@@ -322,6 +347,9 @@ function fsrs7Schedule() {
   // The same for whole days: hard < good < easy, like Anki, up to the maximum.
   if (days.hard && days.good && days.good.ivl <= days.hard.ivl) days.good.ivl = Math.min(days.hard.ivl + 1, maxIvl);
   if (days.good && days.easy && days.easy.ivl <= days.good.ivl) days.easy.ivl = Math.min(days.good.ivl + 1, maxIvl);
-  for (var key in days) days[key].st.scheduledDays = days[key].ivl;
-  return { w: w, state: prev };
+  for (var key in days) {
+    days[key].st.scheduledDays = days[key].ivl;
+    markOurs(customData[key], days[key].ivl);
+  }
+  return { w: w, state: prev, ours: ours };
 }

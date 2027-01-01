@@ -5,7 +5,7 @@ What the add-on writes, and nothing else:
 1. its block in the custom scheduling script (config `cardStateCustomizer`),
    between BEGIN/END markers, in front of any code that was already there;
 2. its settings (config `fsrs7SyncConfig`);
-3. four keys in each card's customData: s7, f7, d7, t7.
+3. five keys in each card's customData: s7, f7, d7, t7 and i7.
 Scheduling itself goes through Anki's normal answer path, so cards, review log
 entries and Anki's own memory state (FSRS-6 when FSRS is on) are exactly what
 Anki writes. "Move my cards" also changes interval and due date of the cards; it can
@@ -31,11 +31,11 @@ CONFIG_KEY = "fsrs7SyncConfig"
 SCRIPT_KEY = "cardStateCustomizer"
 BEGIN = "// ==== BEGIN FSRS7-SYNC (managed by add-on, do not edit) ===="
 END = "// ==== END FSRS7-SYNC ===="
-CD_KEYS = ("s7", "f7", "d7", "t7")
+CD_KEYS = ("s7", "f7", "d7", "t7", "i7")
 SCHEMA_VERSION = 9
 # Goes up whenever fsrs7_core.js or fsrs7_glue.js changes (tests/test_script.js
 # checks). A computer never replaces a newer script from another computer.
-SCRIPT_VERSION = 9
+SCRIPT_VERSION = 10
 VERSION_LINE = "// FSRS7-SYNC script version "
 MS_PER_DAY = 86_400_000
 QUEUE_SUSPENDED = -1
@@ -399,6 +399,76 @@ def card_state(card):
     return values[:3], values[3]
 
 
+def dated_by_fsrs7(card):
+    """Did FSRS-7 choose the date the card has now? i7 is the interval it gave the card (0: a
+    learning delay). Whatever else changes the date changes the interval too, so then they
+    differ. The script decides the same way whether the check mark is green."""
+    i7 = _load_cd(card).get("i7")
+    return card.type != 0 and _num(i7) and card_state(card) is not None and i7 == (card.ivl if card.type == TYPE_REVIEW else 0)
+
+
+def mark_dated(card, ivl):
+    """Note that FSRS-7 chose this interval, if there is room. True if the card changed."""
+    data = _load_cd(card)
+    if "s7" not in data or data.get("i7") == ivl:
+        return False
+    data.pop("i7", None)
+    marked = _dump_cd(dict(data, i7=ivl))
+    encoded = marked if len(marked.encode()) <= 100 else _dump_cd(data)
+    changed = encoded != card.custom_data
+    card.custom_data = encoded
+    return changed
+
+
+def dated_before_marks(col, cfg):
+    """{card: i7} for cards that FSRS-7 gave their date before there was i7 (script versions up
+    to 9), as far as it shows (reads only). The script stamps t7 when a card is shown, so a little
+    before the answer; a state calculated from the log has the answer's own time. Moving cards
+    changes the interval without a log entry."""
+    decks = {d.id: settings_for(cfg, d.name) for d in col.decks.all_names_and_ids()}
+    last = {cid: row for cid, *row in col.db.all(
+        "select cid, max(id), ease, type, ivl from revlog where not (type = 3 and factor = 0) "
+        "and cid in (select id from cards where data like '%s7%') group by cid")}
+    out = {}
+    for cid, kind, ivl, did in col.db.all(
+            "select id, type, ivl, (case when odid then odid else did end) from cards "
+            "where type != 0 and data like '%s7%' and data not like '%i7%'"):
+        deck, (rid, ease, entry, logged) = decks.get(did), last.get(cid, (0, 0, 0, 0))
+        if deck is None or not deck.covered or not 1 <= ease <= 4 or entry > 3:
+            continue
+        card = col.get_card(cid)
+        found = card_state(card)
+        if found is None:
+            continue
+        lag = rid // 1000 - found[1]
+        if not 0 <= lag <= STALE_SLACK_SECS:
+            continue
+        if kind != TYPE_REVIEW:
+            if lag and logged < 0 and cfg["fsrsLearningSteps"]:
+                out[cid] = 0
+        elif logged == ivl:
+            if lag:
+                out[cid] = ivl
+        elif "v" not in _load_cd(card):  # (FSRS Helper moved it)
+            lo, hi = fuzz_range(interval_for(deck, found[0]))
+            if min(lo, deck.max_interval) <= ivl <= min(hi, deck.max_interval):
+                out[cid] = ivl
+    return out
+
+
+def save_marks(col, marks):
+    """Write what dated_before_marks found. No undo entry: derived data."""
+    changed = []
+    for cid, ivl in marks.items():
+        try:
+            card = col.get_card(cid)
+        except Exception:
+            continue  # deleted meanwhile
+        if ivl == (card.ivl if card.type == TYPE_REVIEW else 0) and mark_dated(card, ivl):
+            changed.append(card)
+    return save_derived(col, changed)
+
+
 def strip_card_keys(card):
     """Remove only our keys from customData. True if the card changed."""
     data = _load_cd(card)
@@ -527,6 +597,17 @@ def fuzz_range(ivl):
 
 # ---------------------------------------------------------------- rebuild
 
+def _forget_old_mark(card, h):
+    """i7 belongs to the answer that the stored state is from. If that isn't the last one of the
+    history, the last one got its date without the script."""
+    data, found, revs = _load_cd(card), card_state(card), h["revs"]
+    if "i7" in data and not (
+            found and -2 <= revs[-1][0] / 1000 - found[1] <= STALE_SLACK_SECS
+            and (len(revs) < 2 or found[1] > revs[-2][0] // 1000)):
+        del data["i7"]
+        card.custom_data = _dump_cd(data)
+
+
 def _store_state(card, st, last_ms):
     """Put an FSRS-7 state into the card's customData, with fewer digits if needed (like
     the script): "same" or "changed". No room for it: "full", or "dropped" if there was an
@@ -567,7 +648,12 @@ def state_of(col, card, h, w):
 
 def fitting(data):
     """customData with an FSRS-7 state as text, with as many digits as Anki's limit of
-    100 bytes leaves room for. None: with no digits at all."""
+    100 bytes leaves room for. None: with no digits at all. i7 goes before any digit does."""
+    if "i7" in data:
+        encoded = _dump_cd(dict(data, **{k: float(f"{data[k]:.5g}") for k in ("s7", "f7", "d7")}))
+        if len(encoded.encode()) <= 100:
+            return encoded
+        data = {k: v for k, v in data.items() if k != "i7"}
     for digits in (5, 4, 3):
         encoded = _dump_cd(dict(data, **{k: float(f"{data[k]:.{digits}g}") for k in ("s7", "f7", "d7")}))
         if len(encoded.encode()) <= 100:
@@ -689,7 +775,11 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None,
             stored = "same"
         else:
             st = history.replay(fsrs7, deck.params, h)
+            before = card.custom_data
+            _forget_old_mark(card, h)
             stored = _store_state(card, st, last)
+            if stored == "same" and card.custom_data != before:
+                stored = "changed"
         if stored in ("changed", "dropped"):
             changed[cid] = card
         out.count += stored == "changed"
@@ -717,7 +807,9 @@ def rebuild_states(col, cfg, reschedule=False, keep_manual=False, progress=None,
                 setattr(card, field, due)
                 card.ivl = ivl
                 changed[cid] = card
-                out.moved += old != due
+            if mark_dated(card, ivl):
+                changed[cid] = card
+            out.moved += old != due
             out.due_after += due <= today
 
     # cards whose history no longer counts (e.g. reset to new) lose stale states
@@ -741,7 +833,7 @@ def check_collection(col, progress=None):
 
     Returns: problems [text], cards (compared), wrong (of those, how many would come
     back at a clearly different time), decks {name: learning, reviews, recall and wanted (sums
-    over them), early (reviews due before FSRS-7 would show them), retention, anki_retention},
+    over them), dated (due cards whose date FSRS-7 chose), early (reviews due before FSRS-7 would show them), retention, anki_retention},
     only (not all decks are looked at), unknown (due cards without a usable history)."""
     cfg, now = get_config(col), time.time()
     today, cutoff = col.sched.today, col.sched.day_cutoff
@@ -757,7 +849,7 @@ def check_collection(col, progress=None):
     if on and other_scheduling_code(col):
         out.problems.append("Other code in the custom scheduling field overrides FSRS-7's intervals.")
     names = {d.id: d.name for d in col.decks.all_names_and_ids()}
-    hists, anki_retention = read_histories(col), {}
+    hists, anki_retention, by_hand = read_histories(col), {}, dates_set_by_hand(col)
     for n, cid in enumerate(col.db.list("select id from cards where type != 0")):
         if progress and n % 200 == 0:
             progress(n, len(hists))
@@ -786,9 +878,10 @@ def check_collection(col, progress=None):
         if home not in anki_retention:
             anki_retention[home] = anki_options(col, home).retention
         d = out.decks.setdefault(name, SimpleNamespace(
-            learning=0, reviews=0, recall=0.0, wanted=0.0, early=0, retention=deck.retention, anki_retention=anki_retention[home]))
+            learning=0, reviews=0, recall=0.0, wanted=0.0, dated=0, early=0, retention=deck.retention, anki_retention=anki_retention[home]))
         d.learning += learning
         d.reviews += review
+        d.dated += dated_by_fsrs7(card) and cid not in by_hand
         d.wanted += retention_for(deck, found[0] if found else st)
         d.recall += fsrs7.retrievability(deck.params, max(0.0, (now - last) / 86400), found[0] if found else st)
         shortest = min(fuzz_range(ivl)[0], deck.max_interval)
@@ -944,7 +1037,11 @@ def cards_with_wrong_state(col, cfg, cids, outdated=()):
         if not deck.covered:
             continue
         st, last = history.replay(fsrs7, deck.params, h), h["revs"][-1][0]
-        if not _nearly(card_state(card), st, last) and _store_state(card, st, last) in ("changed", "dropped"):
+        before = card.custom_data
+        _forget_old_mark(card, h)
+        if not _nearly(card_state(card), st, last):
+            _store_state(card, st, last)
+        if card.custom_data != before:
             out.append(card)
     return out
 
@@ -1089,7 +1186,7 @@ def remove_from_collection(col, forget_settings=False, by_user=True):
 
     - our block is cut out of the custom scheduling script (your own code stays
       byte for byte);
-    - s7/f7/d7/t7 are removed from customData (other keys stay);
+    - s7/f7/d7/t7/i7 are removed from customData (other keys stay);
     - settings are switched off but kept (they hold your optimized parameters);
       with forget_settings only a note stays that FSRS-7 was removed, so that
       other computers with the add-on don't bring it back.

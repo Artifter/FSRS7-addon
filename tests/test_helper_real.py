@@ -278,6 +278,7 @@ for c in sorted(set(on_phone)):
         check(q[6].get("v"), "Helper has rescheduled it", q)
         low, high = fuzz(ivl)
         check(low <= q[4] <= high, c, q, ivl)
+        check(q[6].get("i7") == q[4], "the date counts as FSRS-7's: a green check mark", q)
 check(phones == {c: (q[4], q[3]) for c, q in r["cards"].items()}, "the other device has the same dates")
 print("5. after a sync: cards from the other device rescheduled by Helper with FSRS-7's intervals, and sent back")
 shutil.rmtree(base, ignore_errors=True)

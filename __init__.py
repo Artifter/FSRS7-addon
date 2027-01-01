@@ -272,10 +272,10 @@ def check_report(out):
         lines += ["", names.ONLY]
     lines += ["", "DUE NOW"] + ([] if out.decks or out.unknown else ["Nothing."])
     percent = lambda x: f"{x * 100:.3g}%"  # noqa: E731  (half percents can be set)
-    early = 0
+    early = due = dated = 0
     for name, d in sorted(out.decks.items()):
         n = d.learning + d.reviews
-        early += d.early
+        early, due, dated = early + d.early, due + n, dated + d.dated
         lines.append(f"{name}: {d.reviews:,} review{'' if d.reviews == 1 else 's'}, {d.learning:,} learning. You would remember about "
                      f"{d.recall / n:.0%} of them now (your target: {percent(round(d.wanted / n, 3))}).")
         if out.enabled and d.anki_retention and abs(d.anki_retention - d.retention) > 0.001:
@@ -289,6 +289,9 @@ def check_report(out):
         lines += ["", "Learning cards are cards you studied a short while ago. FSRS-7 brings them back after "
                   "minutes or hours, also at night. They wait if you leave them.",
                   "Your daily limits can hide some of these cards."]
+    if due and out.enabled:
+        lines += ["", f"{dated:,} of {cards(due)} ({dated / due:.0%}) got {'its' if due == 1 else 'their'} date from FSRS-7: these have a green ✓ "
+                  "when you review them. Any others still have a date from Anki, another add-on or you."]
     if early and out.enabled:
         lines += ["", f"{early:,} of the reviews are due earlier than FSRS-7 would show them: their date was set by "
                   f"Anki or by hand. “{names.MOVE}” changes that."]
@@ -342,7 +345,7 @@ class RemoveDialog(QDialog):
             (intro + "\n\n" if intro else "") +
             "This takes out everything the add-on put into your collection:\n"
             "  • its part of the custom scheduling script (your own code there stays exactly as is)\n"
-            "  • the s7/f7/d7/t7 entries in card customData (other entries stay)\n"
+            "  • the s7/f7/d7/t7/i7 entries in card customData (other entries stay)\n"
             "Your review history, notes, intervals and Anki's own FSRS/SM-2 data are not touched.\n"
             "It can be undone with Edit › Undo. Sync afterwards so your other devices follow.\n\n"
             "Sync your other devices before you start: Anki keeps the newer copy of a card changed on\n"
@@ -573,7 +576,7 @@ def run_upkeep(thorough=False):
     path, skip, last = _snapshot_path(), set(_upkeep["skip"]), _upkeep["snapshot"]
 
     def remember(new, old):
-        parts = ("upto", "total", "ignore", "params", "answered", "sync")
+        parts = ("upto", "total", "ignore", "params", "answered", "sync", "marked")
         if _installed() and (old is None or any(getattr(new, p) != getattr(old, p) for p in parts)):
             try:
                 new.save(path)
@@ -584,12 +587,17 @@ def run_upkeep(thorough=False):
     def detect(col):
         old, cfg = last or log_snapshot.Snapshot.load(path), ops.active_settings(col)
         if cfg is None:  # (looked up here: this may have waited behind something that changed the settings)
-            return [], set(), old, old, ()
+            return [], set(), old, old, (), {}
         looked_at, outdated, new = ops.cards_to_repair(col, cfg, old, thorough, skip)
         wrong = [c.id for c in ops.cards_with_wrong_state(col, cfg, looked_at, outdated)]
         # nothing to give these: no history, or a deck FSRS-7 isn't used for
         idle = set(looked_at) & set(ops.missing_state_cids(col)) - set(wrong)
-        return wrong, idle, new if wrong else remember(new, old), old, outdated
+        # once: cards that got their date from FSRS-7 before that was noted
+        marks = {} if new.marked else ops.dated_before_marks(col, cfg)
+        for cid in wrong:
+            marks.pop(cid, None)
+        new.marked = True
+        return wrong, idle, new if wrong or marks else remember(new, old), old, outdated, marks
 
     def finished(snapshot=None):
         _upkeep["running"] = False
@@ -604,15 +612,18 @@ def run_upkeep(thorough=False):
         finished()
 
     def detected(res):
-        wrong, idle, new, old, outdated = res
+        wrong, idle, new, old, outdated, marks = res
         _upkeep["skip"] = _upkeep["skip"] - set(wrong) | idle
-        if not wrong:
+        if not wrong and not marks:
             finished(new)
             return
 
         def write(col):
             cfg = ops.active_settings(col)  # None: switched off or removed meanwhile
             out = ops.restore_states(col, cfg, wrong if cfg else [], outdated)
+            if cfg and marks:
+                changes = ops.save_marks(col, marks)
+                out.changes = out.changes if out.count else changes
             remember(new, old)
             return out
 

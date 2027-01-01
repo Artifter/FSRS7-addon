@@ -122,7 +122,8 @@ def patch(get_col, addon_dirs, log=None):
         for name in _writers(pkg):
             write = sys.modules[name].write_custom_data
             if not hasattr(write, PATCHED):
-                sys.modules[name].write_custom_data = _roomy(write)
+                sys.modules[name].write_custom_data = _roomy(
+                    write, get_col if name.endswith((".schedule.reschedule", ".schedule.disperse_siblings")) else None)
         patched.append(pkg)
     return patched
 
@@ -156,9 +157,22 @@ def _writers(pkg):
             if name.startswith(pkg + ".") and callable(getattr(mod, "write_custom_data", None))]
 
 
-def _roomy(write):
+def _mark(col, card):
+    """Helper has just given the card FSRS-7's interval. After a sync that can be before upkeep has
+    given it the state that belongs to its last answer."""
+    cfg = _active_settings(col)
+    if cfg is None or ops.card_fsrs7_interval(col, card, cfg) is None:
+        return
+    st, last = ops.current_state(col, card, ops.settings_for(cfg, col.decks.name(card.odid or card.did)).params)
+    if ops.card_state(card) != (st, last):
+        ops._store_state(card, st, int(last * 1000))
+    ops.mark_dated(card, card.ivl)
+
+
+def _roomy(write, get_col=None):
     """Anki refuses customData of over 100 bytes, and with it everything Helper wanted to save. If
-    Helper's note doesn't fit next to an FSRS-7 state, the state gives way (see ops.fitting)."""
+    Helper's note doesn't fit next to an FSRS-7 state, the state gives way (see ops.fitting).
+    `get_col`: for Helper's functions that use FSRS-7's interval, so the card's date is FSRS-7's."""
     def write_custom_data(card, *args, **kwargs):
         out = write(card, *args, **kwargs)
         try:
@@ -168,6 +182,8 @@ def _roomy(write):
                     ops.strip_card_keys(card)
                 else:
                     card.custom_data = shorter
+            if get_col is not None and card.type == ops.TYPE_REVIEW:
+                _mark(get_col(), card)
         except Exception:  # never break Helper
             pass
         return out

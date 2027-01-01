@@ -8,7 +8,7 @@ You install it on your computer, turn it on and sync. After that, AnkiMobile and
 
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/review.png">
 
-*The small "FSRS-7 ✓" in the corner means FSRS-7 is scheduling this card. The numbers under it are optional.*
+*The small "FSRS-7 ✓" in the corner means FSRS-7 is scheduling this card. The ✓ turns green once FSRS-7 has also chosen the date the card came back on; until then that date is still from before. The numbers under it are optional.*
 
 ### Why FSRS-7?
 
@@ -74,7 +74,7 @@ A deck can have its own retention, maximum interval and parameters. That's handy
 
 <img src="https://raw.githubusercontent.com/Artifter/FSRS7-addon/main/docs/screenshots/decks.png">
 
-You can also right-click a card to see its FSRS-7 values, add them as columns in the browser, or use **Check my cards** to find out why cards are due.
+You can also right-click a card to see its FSRS-7 values, add them as columns in the browser, or use **Check my cards** to find out why cards are due and how many of them already have an FSRS-7 date.
 
 ### Getting started
 

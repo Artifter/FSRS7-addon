@@ -270,6 +270,7 @@ class SettingsDialog(QDialog):
         self.steps = _check("Let FSRS-7 choose learning and relearning delays", cfg["fsrsLearningSteps"])
         self.min_secs = _number(cfg["minLearningSecs"], 1, 86399, " s")
         self.label = _check("Show “FSRS-7 ✓” in the corner of cards it schedules", cfg["showLabel"])
+        self.label.setToolTip("The ✓ is green if FSRS-7 also chose the date the card has now.")
         self.details = _check("Show difficulty (D), long-term (L) and short-term (S) stability under it", cfg["showDetails"])
         self.coming_back = _check("Show on Anki's main screen when today's cards come back", cfg["showComingBack"])
         self.label.toggled.connect(self.details.setEnabled)

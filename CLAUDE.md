@@ -93,7 +93,7 @@ QT_QPA_PLATFORM=offscreen ~/ankienv/bin/python tests/test_ui.py .
 ## What is stored
 - Config `cardStateCustomizer`: the script, between the `BEGIN`/`END FSRS7-SYNC` markers. Other code there stays as it is.
 - Config `fsrs7SyncConfig`: the settings (`DEFAULT_CONFIG` in `collection_ops.py` lists them). `SCRIPT_KEYS` are the ones the script gets.
-- Each card's customData: `s7` slow stability, `f7` fast stability, `d7` difficulty, `t7` last answer. Anki allows
+- Each card's customData: `s7` slow stability, `f7` fast stability, `d7` difficulty, `t7` last answer, `i7` the interval FSRS-7 chose (green ✓). Anki allows
   100 bytes for customData, which other add-ons share.
 - `user_files/`: files of this computer, not synced.
 
@@ -109,6 +109,7 @@ QT_QPA_PLATFORM=offscreen ~/ankienv/bin/python tests/test_ui.py .
 - formulas: `fsrs7_core.js` and `fsrs7.py` (and, written out for speed, `batch_loss_grad` in `optimizer.py`)
 - the range of days: `around()` in `fsrs7_glue.js` and `fuzz_range()` in `collection_ops.py`
 - retention that rises with stability: `rising()` in `fsrs7_core.js` and `fsrs7.py`; intervals come from `interval_for()` in `collection_ops.py`
+- whether FSRS-7 chose the date: `ours` in `fsrs7_glue.js` and `dated_by_fsrs7()` in `collection_ops.py`
 - load balancing: `balanced()` in `fsrs7_glue.js` and `weights()`/`pick()` in `balance.py`
 - texts: `README.md` and `docs/ankiweb-description.md`
 

@@ -118,7 +118,14 @@ told = ops.effect_of_moves(ops.planned_moves(col, on))
 out = ops.rebuild_states(col, on, True)
 check(told.earlier + told.later == out.moved > 50, "the move window tells what happens", told, out)
 moved = dict(col.db.all("select id, ivl from cards"))
-check(dict(col.db.all("select id, data from cards")) == states, "states don't depend on it")
+
+def without_mark(rows):
+    """i7 is the interval, which does change."""
+    out = {cid: json.loads(json.loads(data).get("cd") or "{}") for cid, data in rows.items() if data}
+    return {cid: {k: v for k, v in cd.items() if k != "i7"} for cid, cd in out.items()}
+
+
+check(without_mark(dict(col.db.all("select id, data from cards"))) == without_mark(states), "states don't depend on it")
 hists, shorter, longer = ops.read_histories(col), 0, 0
 for cid, h in hists.items():
     dr, most = (0.8, 60) if col.get_card(cid).did == other else (0.88, 36500)

@@ -751,6 +751,99 @@ out = ops.check_collection(col)
 check(out.wrong == 1 and out.missing == 1 and "doesn't match the settings" in out.problems[0], f"errors are found: {out}")
 print("check my cards OK")
 
+# ------------------------------------------------------------------ whose date is it? (the green check mark)
+col = new_col()
+col.set_config("fsrs", True)
+ops.save_settings(col, dict(ops.DEFAULT_CONFIG, fuzz=False))
+cfg = ops.get_config(col)
+
+
+def dated(*cids):
+    return [ops.dated_by_fsrs7(col.get_card(c)) for c in cids]
+
+
+def unmark(cid):
+    c = col.get_card(cid)
+    data = json.loads(c.custom_data)
+    data.pop("i7", None)
+    c.custom_data = json.dumps(data, separators=(",", ":"))
+    col.update_card(c)
+
+
+old = [review_card(col, answers=((60, 3), (30, 3)), ivl=30) for _ in range(8)]
+ops.restore_states(col, cfg, old)
+check(all(ops.card_state(col.get_card(c)) for c in old) and not any(dated(*old)), "a state alone says nothing about the date")
+seen, lapsed, graded, by_hand, six, moved, waiting, late = old
+for c in (seen, graded, by_hand, six):
+    answer(col, c, CardAnswer.GOOD)
+answer(col, lapsed, CardAnswer.AGAIN)
+learning = add_card(col, 1, "learning")
+check(dated(learning) == [False], "a new card has no date")
+answer(col, learning, CardAnswer.AGAIN)
+check(all(dated(seen, lapsed, graded, by_hand, six, learning)), "answered with the script")
+check(col.get_card(learning).type == 1, f"one of them in learning {[col.get_card(c).type for c in (lapsed, learning)]}")
+newest = col.db.scalar("select max(id) from revlog")
+time.sleep(0.01)
+col._backend.grade_now(card_ids=[graded, learning], rating=2)
+ops.catch_up(col, cfg, newest)
+check(dated(graded, learning) == [False, False], f"not after Grade Now, which Anki schedules {[(col.get_card(c).custom_data, col.get_card(c).ivl) for c in (graded, learning)]}")
+col.sched.set_due_date([by_hand], "9")
+check(dated(by_hand) == [False], "nor with a date set by hand")
+c = col.get_card(six)  # as Anki's "Reschedule cards on change" does
+c.ivl, c.due = c.ivl + 20, c.due + 20
+col.update_card(c)
+check(dated(six) == [False], "nor with another interval")
+ops.restore_states(col, cfg, [seen, lapsed], [seen, lapsed])
+check(all(dated(seen, lapsed)), "upkeep leaves it alone")
+other = dict(cfg, params=[x * 1.3 if i < 4 else x for i, x in enumerate(cfg["params"])])
+check(ops.restore_states(col, other, [seen], [seen]).count == 1 and dated(seen) == [True], "new parameters: a new state, the same date")
+ops.restore_states(col, cfg, [seen], [seen])
+out = ops.check_collection(col)
+check(out.decks["Default"].dated == 0 and out.decks["Default"].reviews == 3, f"those due now are all from before {out}")
+# moving marks the cards; twice changes nothing; undo takes it back
+before = col.db.all("select id, data from cards order by id")
+ops.rebuild_states(col, cfg, True)
+check(all(dated(seen, graded, by_hand, six, moved, waiting, late)), "moved to FSRS-7 dates")
+col.undo()
+check(col.db.all("select id, data from cards order by id") == before, "undone with the move")
+ops.rebuild_states(col, cfg, True)
+rows = col.db.all("select id, data, ivl, due, mod from cards order by id")
+ops.rebuild_states(col, cfg, True)
+check(col.db.all("select id, data, ivl, due, mod from cards order by id") == rows, "a second time writes nothing")
+ops.rebuild_states(col, cfg)
+check(all(dated(seen, lapsed, moved)), "Repair keeps it")
+# cards from before this was noted
+by_script, shifted, in_log, strange = cids = [review_card(col, answers=((60, 3), (30, 3)), ivl=30) for _ in range(4)]
+ops.restore_states(col, cfg, cids)
+ops.rebuild_states(col, cfg, True)
+answer(col, by_script, CardAnswer.GOOD)
+c = col.get_card(by_script)
+c.custom_data = json.dumps(dict(json.loads(c.custom_data), t7=json.loads(c.custom_data)["t7"] - 5))  # five seconds on the screen
+col.update_card(c)
+logged = col.db.scalar("select ivl from revlog where cid = ? order by id desc limit 1", in_log)
+for cid, ivl in ((in_log, logged), (strange, 3000)):
+    c = col.get_card(cid)
+    c.ivl = ivl
+    col.update_card(c)
+for cid in cids:
+    unmark(cid)
+check(col.get_card(shifted).ivl != logged and not any(dated(*cids)), "as older versions left them")
+found = ops.dated_before_marks(col, cfg)
+check({c: c in found for c in cids} == {by_script: True, shifted: True, in_log: False, strange: False}, f"{found}")
+mods = dict(col.db.all("select id, mod from cards"))
+ops.save_marks(col, found)
+check(dated(*cids) == [True, True, False, False], "filled in")
+check(all(0 <= m - mods[c] <= 1 for c, m in col.db.all("select id, mod from cards")), "an answer from a phone still wins")
+check(not set(ops.dated_before_marks(col, cfg)) & {by_script, shifted}, "once")
+# little room: the mark goes before the state loses a digit
+c = col.get_card(shifted)
+state = json.loads(c.custom_data)
+full = dict(state, n="x" * (100 - len(json.dumps(state, separators=(",", ":"))) - 6))
+check(json.loads(ops.fitting(full)) == {k: v for k, v in full.items() if k != "i7"}, "the state stays exact")
+ops.remove_from_collection(col)
+check(not col.db.scalar("select count() from cards where data like '%i7%'"), "removed with the rest")
+print("whose date is it OK")
+
 # ------------------------------------------------------------------ states and the review log
 col = new_col()
 col.set_config("fsrs", True)
